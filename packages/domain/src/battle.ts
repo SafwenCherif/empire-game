@@ -82,7 +82,7 @@ export interface BattleUnit {
 }
 
 export interface BattleFx {
-  kind: 'shot' | 'impact' | 'smoke' | 'clash';
+  kind: 'shot' | 'arrow' | 'impact' | 'smoke' | 'clash';
   x: number;
   y: number;
   x2: number;
@@ -544,7 +544,7 @@ function fireArchers(
   );
   if (nextRandom(state) < 0.05) {
     state.fx.push({
-      kind: 'shot',
+      kind: 'arrow',
       x: archer.x,
       y: archer.y,
       x2: target.x + (nextRandom(state) - 0.5) * 30,
@@ -695,7 +695,15 @@ function stepUnit(
   }
 
   if (unit.type === 'CANNON') {
-    const shootTarget = chooseCannonTarget(unit, enemies);
+    const focus =
+      order.kind === 'ATTACK' && order.targetId !== undefined
+        ? enemies.find(
+            (enemy) =>
+              enemy.id === order.targetId &&
+              distance(unit, enemy) <= CANNON_RANGE,
+          )
+        : undefined;
+    const shootTarget = focus ?? chooseCannonTarget(unit, enemies);
     if (shootTarget && unit.ammo > 0 && unit.cooldown <= 0 && !contact) {
       fireCannons(state, unit, shootTarget);
     }
@@ -941,7 +949,12 @@ function aiThink(state: BattleState, side: SideId): void {
   // A side that is losing badly falls back; a defender waits for the attack
   // unless its guns can reach the enemy or it outnumbers them.
   let stance: Stance = 'ADVANCE';
-  if (ownMen < enemyMen * 0.4 && ownCannons <= enemyCannons) stance = 'RETREAT';
+  if (
+    ownMen < state.startMen[side] * 0.55 &&
+    ownMen < enemyMen * 0.5 &&
+    ownCannons <= enemyCannons
+  )
+    stance = 'RETREAT';
   else if (
     side === 'B' &&
     closest > 330 &&
@@ -1068,9 +1081,11 @@ export function forceOutcomes(state: BattleState): ForceOutcome[] {
         (sum, unit) => sum + unit.maxCount,
         0,
       );
-      const keptCannons = cannons
-        .filter((unit) => unit.state === 'ACTIVE')
-        .reduce((sum, unit) => sum + unit.count, 0);
+      const keptCannons = Math.round(
+        cannons
+          .filter((unit) => unit.state === 'ACTIVE')
+          .reduce((sum, unit) => sum + unit.count, 0),
+      );
       outcomes.push({
         side,
         forceIndex,
@@ -1111,9 +1126,11 @@ export function sideSummary(
     routedMen: Math.round(
       men(units.filter((unit) => unit.state === 'ROUTING')),
     ),
-    cannons: active
-      .filter((unit) => unit.type === 'CANNON')
-      .reduce((sum, unit) => sum + unit.count, 0),
+    cannons: Math.round(
+      active
+        .filter((unit) => unit.type === 'CANNON')
+        .reduce((sum, unit) => sum + unit.count, 0),
+    ),
     averageMorale: Math.round(
       active.reduce((sum, unit) => sum + unit.morale * unit.count, 0) /
         weighted,

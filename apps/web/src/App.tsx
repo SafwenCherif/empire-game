@@ -8,11 +8,20 @@ import {
   useState,
 } from 'react';
 import {
+  ALLIANCE_DISSOLVED,
   ARMY_SIZES,
   CASTLE_TIER_CONTROL_RADIUS_KM,
   castleControl,
   castlesAtYear,
+  alliancesAt,
+  alliesOf,
+  campaignDeltas,
   circlePolygon,
+  economiesAt,
+  economyDeltaMetadata,
+  economySetMetadata,
+  empireCentroid,
+  forceOutcomes,
   estimateSiegeOdds,
   geometryContainsPoint,
   MAX_SIEGE_ENGINES,
@@ -25,7 +34,10 @@ import {
 } from '@empire/domain';
 import type {
   ArmySize,
+  BattleState,
   Castle,
+  EmpireEconomy,
+  Position,
   SiegeResult,
   TerritoryGeometry,
 } from '@empire/domain';
@@ -34,6 +46,7 @@ import {
   API_BASE_URL,
   DEMO_WORLD_ID,
   appendWorldEvent,
+  type CreateWorldEventInput,
   createConquestTerritory,
   fetchWorldSnapshot,
   IS_LOCAL_DEMO_MODE,
@@ -41,6 +54,9 @@ import {
 import { useSimulatorStore } from './stores/simulator-store.js';
 import SiegeScene from './features/siege/siege-scene.js';
 import { ARMY_LABELS, ENGINE_LABELS } from './features/siege/siege-labels.js';
+import { EmpireWarPanel } from './features/war/empire-war-panel.js';
+import { WarRoom, type BattleLaunch } from './features/war/war-room.js';
+import BattleScene from './features/war/battle-scene.js';
 import { loadScenario } from './features/scenarios/load-scenario.js';
 import { SCENARIOS, type Scenario } from './features/scenarios/scenarios.js';
 import { YearTimeline } from './features/timeline/year-timeline.js';
@@ -50,6 +66,14 @@ import {
   subtractGeometry,
   unionGeometries,
 } from './features/map/land-clip.js';
+
+const REASON_TEXT = {
+  ROUT: 'The beaten army broke and fled the field.',
+  WITHDRAWAL: 'The beaten army withdrew from the field.',
+  ANNIHILATION: 'The beaten army was cut to pieces.',
+  EXHAUSTION: 'Night fell with neither army able to finish the other.',
+  DECREE: 'The outcome was decreed by the sovereign.',
+} as const;
 
 interface SiegePlan {
   castle: Castle;
@@ -160,6 +184,12 @@ export default function App() {
   const [engineCount, setEngineCount] = useState(3);
   const [siegeMode, setSiegeMode] = useState<'FATE' | 'DECREE'>('FATE');
   const [siegePlan, setSiegePlan] = useState<SiegePlan | null>(null);
+  const [warRoom, setWarRoom] = useState<{ attackerId: string | null } | null>(
+    null,
+  );
+  const [battleLaunch, setBattleLaunch] = useState<BattleLaunch | null>(null);
+  const [warBusy, setWarBusy] = useState(false);
+  const [warError, setWarError] = useState<string | null>(null);
   const [scenarioBusy, setScenarioBusy] = useState(false);
   const [scenarioError, setScenarioError] = useState<string | null>(null);
   const scenarioPresetRef = useRef<{
@@ -199,6 +229,36 @@ export default function App() {
       ),
     }));
   }, [reconstructedState, territoriesForTimeline, visibleYear]);
+  const economies = useMemo(
+    () =>
+      snapshot && visibleYear !== null
+        ? economiesAt(
+            snapshot.events,
+            snapshot.empires.map((empire) => empire.id),
+            visibleYear,
+          )
+        : {},
+    [snapshot, visibleYear],
+  );
+  const alliancePairs = useMemo(
+    () =>
+      snapshot && visibleYear !== null
+        ? alliancesAt(snapshot.events, visibleYear)
+        : new Set<string>(),
+    [snapshot, visibleYear],
+  );
+  const empireCentroids = useMemo(() => {
+    const result: Record<string, Position | null> = {};
+    if (!snapshot || !reconstructedState) return result;
+    for (const empire of snapshot.empires) {
+      result[empire.id] = empireCentroid(
+        empire.id,
+        territoriesForTimeline,
+        reconstructedState.ownership,
+      );
+    }
+    return result;
+  }, [reconstructedState, snapshot, territoriesForTimeline]);
   const siegeOdds = useMemo(() => {
     if (!selectedCastleId || !besiegerId || visibleYear === null) return null;
     const castle = castleViews.find(
@@ -407,6 +467,135 @@ export default function App() {
     } finally {
       setConquestBusy(false);
     }
+  };
+
+  const postWarEvent = async (
+    input: CreateWorldEventInput,
+    reselectEmpireId?: string,
+    eventYear: number = year,
+  ): Promise<boolean> => {
+    setWarBusy(true);
+    setWarError(null);
+    try {
+      await appendWorldEvent(world.id, { ...input, year: eventYear });
+      const refreshed = await loadWorld();
+      if (!refreshed) {
+        throw new Error(
+          'The event was recorded, but the world could not be reloaded. Refresh the page.',
+        );
+      }
+      setTimelineYear(eventYear);
+      if (reselectEmpireId) selectEmpire(reselectEmpireId);
+      return true;
+    } catch (error) {
+      setWarError(
+        error instanceof Error ? error.message : 'The event was rejected.',
+      );
+      return false;
+    } finally {
+      setWarBusy(false);
+    }
+  };
+
+  const saveEconomy = (
+    empire: { id: string; name: string },
+    values: EmpireEconomy,
+  ): void => {
+    void postWarEvent(
+      {
+        type: 'CUSTOM',
+        title: `${empire.name} reviews its economy`,
+        description: `Treasury ${Math.round(values.treasury)}, income ${Math.round(values.income)}, manpower ${Math.round(values.manpower)}k, readiness ${Math.round(values.readiness)}, cannons ${Math.round(values.cannons)}.`,
+        actorEmpireId: null,
+        targetEmpireId: empire.id,
+        territoryIds: [],
+        metadata: economySetMetadata(values),
+      },
+      empire.id,
+    );
+  };
+
+  const changeAlliance = (
+    empire: { id: string; name: string },
+    otherId: string,
+    dissolve: boolean,
+  ): void => {
+    const other = empires.find((entry) => entry.id === otherId);
+    if (!other) return;
+    void postWarEvent(
+      {
+        type: 'ALLIANCE',
+        title: dissolve
+          ? `${empire.name} and ${other.name} end their alliance`
+          : `${empire.name} and ${other.name} form an alliance`,
+        description: null,
+        actorEmpireId: empire.id,
+        targetEmpireId: other.id,
+        territoryIds: [],
+        metadata: dissolve ? { ...ALLIANCE_DISSOLVED } : {},
+      },
+      empire.id,
+    );
+  };
+
+  const recordBattle = async (
+    launch: BattleLaunch,
+    battle: BattleState,
+  ): Promise<void> => {
+    const result = battle.result;
+    if (!result) return;
+    const outcomes = forceOutcomes(battle);
+    const deltas: Record<string, Partial<EmpireEconomy>> = {};
+    for (const participant of launch.participants) {
+      const outcome = outcomes.find(
+        (entry) => entry.empireId === participant.empireId,
+      );
+      deltas[participant.empireId] = campaignDeltas(participant.assessment, {
+        deadThousands: (outcome?.deadMen ?? 0) / 1000,
+        cannonsLost: outcome?.lostCannons ?? 0,
+      });
+    }
+    const leadA = launch.participants.find((entry) => entry.side === 'A')!;
+    const leadB = launch.participants.find((entry) => entry.side === 'B')!;
+    const winner =
+      result.winner === 'DRAW' ? null : result.winner === 'A' ? leadA : leadB;
+    const loser = winner === leadA ? leadB : leadA;
+    const ok = await postWarEvent(
+      {
+        type: 'CUSTOM',
+        title: winner
+          ? `${winner.name} defeats ${loser.name} in the field`
+          : `${leadA.name} and ${leadB.name} fight an indecisive battle`,
+        description: `${REASON_TEXT[result.reason]} Fought with ${launch.participants
+          .map((entry) => `${entry.name} (${entry.mobilization.soldiers}k)`)
+          .join(', ')}.`,
+        actorEmpireId: (winner ?? leadA).empireId,
+        targetEmpireId: (winner ? loser : leadB).empireId,
+        territoryIds: [],
+        metadata: {
+          battle: {
+            winner: result.winner,
+            reason: result.reason,
+            seconds: Math.round(result.time),
+            decreed: result.reason === 'DECREE',
+            forces: outcomes.map((outcome) => ({
+              empireId: outcome.empireId,
+              name: outcome.name,
+              side: outcome.side,
+              startMen: outcome.startMen,
+              deadMen: outcome.deadMen,
+              fledMen: outcome.fledMen,
+              startCannons: outcome.startCannons,
+              lostCannons: outcome.lostCannons,
+            })),
+          },
+          ...economyDeltaMetadata(deltas),
+        },
+      },
+      undefined,
+      launch.year,
+    );
+    if (ok) setBattleLaunch(null);
   };
 
   const startScenario = async (scenario: Scenario): Promise<void> => {
@@ -1362,6 +1551,39 @@ export default function App() {
                   {state.empireStatistics[selectedEmpire.id]?.conquests ?? 0}
                 </strong>
               </div>
+              {IS_LOCAL_DEMO_MODE && economies[selectedEmpire.id] ? (
+                <EmpireWarPanel
+                  empire={selectedEmpire}
+                  economy={economies[selectedEmpire.id]!}
+                  year={year}
+                  allies={alliesOf(alliancePairs, selectedEmpire.id).flatMap(
+                    (id) => empires.filter((empire) => empire.id === id),
+                  )}
+                  candidates={empires.filter(
+                    (empire) =>
+                      empire.id !== selectedEmpire.id &&
+                      state.activeEmpireIds.includes(empire.id) &&
+                      !alliancePairs.has(
+                        [empire.id, selectedEmpire.id].sort().join('|'),
+                      ),
+                  )}
+                  canEdit={state.activeEmpireIds.includes(selectedEmpire.id)}
+                  busy={warBusy}
+                  error={warError}
+                  onSaveEconomy={(values) =>
+                    saveEconomy(selectedEmpire, values)
+                  }
+                  onFormAlliance={(id) =>
+                    changeAlliance(selectedEmpire, id, false)
+                  }
+                  onDissolveAlliance={(id) =>
+                    changeAlliance(selectedEmpire, id, true)
+                  }
+                  onOpenWarRoom={() =>
+                    setWarRoom({ attackerId: selectedEmpire.id })
+                  }
+                />
+              ) : null}
               <div className="panel-divider" />
               <p className="muted-copy">
                 Select the empire again to return to the world overview.
@@ -1414,6 +1636,23 @@ export default function App() {
                       {scenarioError}
                     </p>
                   ) : null}
+                </section>
+              ) : null}
+
+              {IS_LOCAL_DEMO_MODE && state.activeEmpireIds.length >= 2 ? (
+                <section className="detail-section">
+                  <div className="panel-kicker">WAR ROOM</div>
+                  <p className="muted-copy">
+                    Raise armies from the empires&rsquo; treasuries and
+                    granaries, call allies, and fight a battle in the open
+                    field.
+                  </p>
+                  <button
+                    className="button-primary"
+                    onClick={() => setWarRoom({ attackerId: null })}
+                  >
+                    Open the war room
+                  </button>
                 </section>
               ) : null}
 
@@ -1547,6 +1786,30 @@ export default function App() {
         onJumpToEnd={() => setTimelineYear(world.endYear)}
         onPlaybackSpeedChange={setPlaybackSpeed}
       />
+      {warRoom ? (
+        <WarRoom
+          empires={empires.filter((empire) =>
+            state.activeEmpireIds.includes(empire.id),
+          )}
+          economies={economies}
+          alliances={alliancePairs}
+          centroids={empireCentroids}
+          year={year}
+          initialAttackerId={warRoom.attackerId}
+          onClose={() => setWarRoom(null)}
+          onStart={(launch) => {
+            setWarRoom(null);
+            setBattleLaunch(launch);
+          }}
+        />
+      ) : null}
+      {battleLaunch ? (
+        <BattleScene
+          launch={battleLaunch}
+          onDiscard={() => setBattleLaunch(null)}
+          onRecord={(battle) => void recordBattle(battleLaunch, battle)}
+        />
+      ) : null}
       {siegePlan ? (
         <SiegeScene
           castle={siegePlan.castle}
