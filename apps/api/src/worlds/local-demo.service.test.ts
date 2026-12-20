@@ -1,0 +1,200 @@
+import { describe, expect, it } from 'vitest';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
+import type { PolygonGeometry } from '@empire/domain';
+import { LocalDemoService } from './local-demo.service.js';
+
+const worldId = '10000000-0000-4000-8000-000000000001';
+const drawnGeometry: PolygonGeometry = {
+  type: 'Polygon',
+  coordinates: [
+    [
+      [17, 34],
+      [19, 34],
+      [19, 36],
+      [17, 36],
+      [17, 34],
+    ],
+  ],
+};
+
+function createService(options: { enabled?: boolean; writes?: boolean } = {}) {
+  const config = {
+    get: (key: string) => {
+      if (key === 'LOCAL_DEMO_MODE') return options.enabled ? 'true' : 'false';
+      if (key === 'LOCAL_DEMO_WRITES') return options.writes ? 'true' : 'false';
+      if (key === 'DEMO_WORLD_ID') return worldId;
+      return undefined;
+    },
+  } as unknown as ConfigService;
+  return new LocalDemoService(config);
+}
+
+function createEmpire(service: LocalDemoService, name = 'Safwenian Empire') {
+  const result = service.createConquestTerritory(worldId, {
+    name: `${name} Homeland`,
+    geometry: drawnGeometry,
+    defenderEmpireId: null,
+    attackerEmpireId: null,
+    newEmpire: { name, color: '#D8A640' },
+  });
+  return { empire: result.empire!, territoryId: result.territory.id };
+}
+
+describe('LocalDemoService', () => {
+  it('starts with an empty world and no preloaded history', () => {
+    const service = createService({ enabled: true });
+    const snapshot = service.getWorld(worldId);
+
+    expect(snapshot.world.currentYear).toBe(snapshot.world.startYear);
+    expect(snapshot.empires).toEqual([]);
+    expect(snapshot.territories).toEqual([]);
+    expect(snapshot.events).toEqual([]);
+    expect(
+      service.getState(worldId, snapshot.world.startYear).ownership,
+    ).toEqual({});
+  });
+
+  it('founds an empire and claims its first drawn territory', () => {
+    const service = createService({ enabled: true, writes: true });
+    const result = service.createConquestTerritory(worldId, {
+      name: 'New Homeland',
+      geometry: drawnGeometry,
+      year: 1042,
+      defenderEmpireId: null,
+      attackerEmpireId: null,
+      newEmpire: { name: 'Marcher Empire', color: '#336699' },
+    });
+    const territoryId = result.territory.id;
+
+    expect(result.empire).toMatchObject({
+      name: 'Marcher Empire',
+      color: '#336699',
+      capitalTerritoryId: territoryId,
+    });
+    expect(result.events.map((event) => [event.year, event.type])).toEqual([
+      [1042, 'FOUNDING'],
+      [1042, 'CONQUEST'],
+    ]);
+    expect(service.getState(worldId, 1042).ownership[territoryId]).toBe(
+      result.empire!.id,
+    );
+    expect(service.getState(worldId, 1041).ownership[territoryId]).toBeNull();
+  });
+
+  it('transfers a newly drawn territory to the selected attacking empire', () => {
+    const service = createService({ enabled: true, writes: true });
+    const defender = createEmpire(service, 'Defender Empire');
+    const attacker = createEmpire(service, 'Attacker Empire');
+    const result = service.createConquestTerritory(worldId, {
+      name: 'New March',
+      geometry: drawnGeometry,
+      defenderEmpireId: defender.empire.id,
+      attackerEmpireId: attacker.empire.id,
+    });
+    const territoryId = result.territory.id;
+
+    expect(result.events.map((event) => event.type)).toEqual([
+      'TERRITORY_TRANSFER',
+      'CONQUEST',
+    ]);
+    expect(service.getState(worldId, 1000).ownership[territoryId]).toBe(
+      attacker.empire.id,
+    );
+    expect(service.getWorld(worldId).empires).toHaveLength(2);
+  });
+
+  it('records a takeover as a geometry revision so earlier-year borders stay intact', () => {
+    const service = createService({ enabled: true, writes: true });
+    const defender = createEmpire(service, 'Defender Empire');
+    const attacker = createEmpire(service, 'Attacker Empire');
+    const result = service.createConquestTerritory(worldId, {
+      name: 'Captured Borderlands',
+      geometry: drawnGeometry,
+      year: 1002,
+      defenderEmpireId: null,
+      attackerEmpireId: attacker.empire.id,
+      geometryRevisions: [
+        { territoryId: defender.territoryId, geometry: null },
+      ],
+    });
+
+    expect(
+      service.getState(worldId, 1001).empireStatistics[defender.empire.id]
+        ?.areaSqKm,
+    ).toBeGreaterThan(0);
+    expect(
+      service.getState(worldId, 1002).empireStatistics[defender.empire.id]
+        ?.areaSqKm,
+    ).toBe(0);
+    expect(
+      service.getState(worldId, 1002).ownership[defender.territoryId],
+    ).toBe(null);
+    expect(
+      result.events.find((event) => event.type === 'CONQUEST')?.metadata,
+    ).toMatchObject({ conqueredFromEmpireIds: [defender.empire.id] });
+    expect(service.getState(worldId, 1002).ownership[result.territory.id]).toBe(
+      attacker.empire.id,
+    );
+  });
+
+  it('does not persist a drawn territory when its conquest is invalid', () => {
+    const service = createService({ enabled: true, writes: true });
+    const empire = createEmpire(service);
+
+    expect(() =>
+      service.createConquestTerritory(worldId, {
+        name: 'Invalid March',
+        geometry: drawnGeometry,
+        defenderEmpireId: empire.empire.id,
+        attackerEmpireId: empire.empire.id,
+      }),
+    ).toThrow(BadRequestException);
+    expect(service.getWorld(worldId).territories).toHaveLength(1);
+    expect(service.getWorld(worldId).events).toHaveLength(2);
+  });
+
+  it('allows playhead advancement when future drawn events are scheduled', () => {
+    const service = createService({ enabled: true, writes: true });
+    const result = service.createConquestTerritory(worldId, {
+      name: 'Future Homeland',
+      geometry: drawnGeometry,
+      year: 1090,
+      defenderEmpireId: null,
+      attackerEmpireId: null,
+      newEmpire: { name: 'Future Empire', color: '#336699' },
+    });
+
+    expect(service.advanceYear(worldId)).toMatchObject({
+      year: 1001,
+      state: { year: 1001 },
+    });
+    expect(
+      service.getState(worldId, 1001).ownership[result.territory.id],
+    ).toBeNull();
+  });
+
+  it('keeps local writes disabled unless explicitly enabled', () => {
+    const service = createService({ enabled: true });
+
+    expect(() =>
+      service.createConquestTerritory(worldId, {
+        name: 'Blocked Homeland',
+        geometry: drawnGeometry,
+        defenderEmpireId: null,
+        attackerEmpireId: null,
+        newEmpire: { name: 'Blocked Empire', color: '#336699' },
+      }),
+    ).toThrow(ForbiddenException);
+  });
+
+  it('advances the local simulation playhead without a database', () => {
+    const service = createService({ enabled: true, writes: true });
+
+    expect(service.advanceYear(worldId)).toMatchObject({
+      year: 1001,
+      state: { year: 1001 },
+    });
+    expect(service.getWorld(worldId).world.currentYear).toBe(1001);
+  });
+});
