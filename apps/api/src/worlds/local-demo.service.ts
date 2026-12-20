@@ -90,9 +90,13 @@ export class LocalDemoService {
     this.assertWritesEnabled();
     this.assertSimulationActive();
 
-    const yearEvents = this.events.filter(
-      (event) => event.year === this.world.currentYear,
-    );
+    const eventYear = request.year ?? this.world.currentYear;
+    if (eventYear < this.world.startYear || eventYear > this.world.endYear) {
+      throw new BadRequestException(
+        'The event year must be within this world.',
+      );
+    }
+    const yearEvents = this.events.filter((event) => event.year === eventYear);
     const sequence =
       yearEvents.reduce(
         (maximum, event) => Math.max(maximum, event.sequence),
@@ -101,7 +105,7 @@ export class LocalDemoService {
     const event: WorldEvent = {
       id: randomUUID(),
       worldId,
-      year: this.world.currentYear,
+      year: eventYear,
       sequence,
       type: request.type,
       title: request.title.trim(),
@@ -114,7 +118,12 @@ export class LocalDemoService {
     };
 
     try {
-      this.engine.validateEventForAppend(event);
+      // Events in the current year get the strict append checks. Events for
+      // another year (e.g. the timeline year being edited) are validated when
+      // the engine is rebuilt below, as drawn-territory conquests are.
+      if (eventYear === this.world.currentYear) {
+        this.engine.validateEventForAppend(event);
+      }
       const nextEvents = [...this.events, event];
       const nextEngine = this.createEngine(nextEvents);
       this.events = nextEvents;
@@ -273,8 +282,8 @@ export class LocalDemoService {
             : `${attacker.name} claims ${territory.name}`,
         description: request.siege
           ? defeatedNames.length > 0
-            ? `${request.siege.castleName} falls after a siege, and the land around it changes hands from ${defeatedNames.join(', ')}.`
-            : `${request.siege.castleName} is taken and the surrounding free land comes under ${attacker.name}.`
+            ? `${request.siege.castleName} ${request.siege.outcome === 'SURRENDERED' ? 'surrenders' : 'falls by storm'} after a siege, and the land around it changes hands from ${defeatedNames.join(', ')}.`
+            : `${request.siege.castleName} ${request.siege.outcome === 'SURRENDERED' ? 'surrenders' : 'is taken by storm'} and the surrounding free land comes under ${attacker.name}.`
           : defeatedNames.length > 0
             ? `${territory.name} changes hands after a border campaign against ${defeatedNames.join(', ')}.`
             : `${territory.name} is claimed as free land.`,
@@ -290,6 +299,11 @@ export class LocalDemoService {
                 siege: {
                   castleId: request.siege.castleId,
                   castleName: request.siege.castleName,
+                  outcome: request.siege.outcome,
+                  armySize: request.siege.armySize,
+                  engines: request.siege.engines,
+                  seed: request.siege.seed,
+                  scripted: request.siege.scripted,
                 },
               }
             : {}),

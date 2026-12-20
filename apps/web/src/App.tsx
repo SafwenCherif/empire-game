@@ -7,16 +7,27 @@ import {
   useState,
 } from 'react';
 import {
+  ARMY_SIZES,
   CASTLE_TIER_CONTROL_RADIUS_KM,
   castleControl,
   castlesAtYear,
   circlePolygon,
+  estimateSiegeOdds,
   geometryContainsPoint,
+  MAX_SIEGE_ENGINES,
+  MIN_SIEGE_ENGINES,
+  resolveSiege,
   SIEGE_TERRITORY_PREFIX,
+  siegeEngineForYear,
   siegeRegion,
   SimulationEngine,
 } from '@empire/domain';
-import type { TerritoryGeometry } from '@empire/domain';
+import type {
+  ArmySize,
+  Castle,
+  SiegeResult,
+  TerritoryGeometry,
+} from '@empire/domain';
 const WorldMap = lazy(() => import('./features/map/world-map.tsx'));
 import {
   API_BASE_URL,
@@ -27,6 +38,8 @@ import {
   IS_LOCAL_DEMO_MODE,
 } from './services/worlds-api.js';
 import { useSimulatorStore } from './stores/simulator-store.js';
+import SiegeScene from './features/siege/siege-scene.js';
+import { ARMY_LABELS, ENGINE_LABELS } from './features/siege/siege-labels.js';
 import { YearTimeline } from './features/timeline/year-timeline.js';
 import {
   clipDrawnToLand,
@@ -34,6 +47,16 @@ import {
   subtractGeometry,
   unionGeometries,
 } from './features/map/land-clip.js';
+
+interface SiegePlan {
+  castle: Castle;
+  attackerId: string;
+  holderId: string | null;
+  armySize: ArmySize;
+  engines: number;
+  year: number;
+  result: SiegeResult;
+}
 
 function formatYear(year: number): string {
   return year < 0 ? `${Math.abs(year)} BC` : `${year} AD`;
@@ -130,6 +153,10 @@ export default function App() {
     null,
   );
   const [besiegerId, setBesiegerId] = useState('');
+  const [armySize, setArmySize] = useState<ArmySize>('FIELD_ARMY');
+  const [engineCount, setEngineCount] = useState(3);
+  const [siegeMode, setSiegeMode] = useState<'FATE' | 'DECREE'>('FATE');
+  const [siegePlan, setSiegePlan] = useState<SiegePlan | null>(null);
   const [besiegeBusy, setBesiegeBusy] = useState(false);
   const [besiegeError, setBesiegeError] = useState<string | null>(null);
   const [besiegeFeedback, setBesiegeFeedback] = useState<{
@@ -161,6 +188,26 @@ export default function App() {
       ),
     }));
   }, [reconstructedState, territoriesForTimeline, visibleYear]);
+  const siegeOdds = useMemo(() => {
+    if (!selectedCastleId || !besiegerId || visibleYear === null) return null;
+    const castle = castleViews.find(
+      (view) => view.castle.id === selectedCastleId,
+    )?.castle;
+    if (!castle) return null;
+    return estimateSiegeOdds({
+      castle,
+      year: visibleYear,
+      armySize,
+      engines: engineCount,
+    });
+  }, [
+    armySize,
+    besiegerId,
+    castleViews,
+    engineCount,
+    selectedCastleId,
+    visibleYear,
+  ]);
   const advanceYear = useCallback(() => {
     if (snapshot) stepForward(snapshot.world.endYear);
   }, [snapshot, stepForward]);
@@ -342,11 +389,89 @@ export default function App() {
     }
   };
 
-  const besiegeCastle = async (): Promise<void> => {
+  const layHostSiege = (): void => {
     if (!IS_LOCAL_DEMO_MODE || !selectedCastleView || !besiegerId) return;
     const castle = selectedCastleView.castle;
-    const attacker = empires.find((empire) => empire.id === besiegerId);
+    const seed = Math.random().toString(36).slice(2, 12);
+    setBesiegeError(null);
+    setBesiegeFeedback(null);
+    setSiegePlan({
+      castle,
+      attackerId: besiegerId,
+      holderId: selectedCastleView.control.empireId,
+      armySize,
+      engines: engineCount,
+      year,
+      result: resolveSiege(
+        { castle, year, armySize, engines: engineCount },
+        seed,
+        { scripted: siegeMode === 'DECREE' },
+      ),
+    });
+  };
+
+  const settleSiege = async (plan: SiegePlan): Promise<void> => {
+    setSiegePlan(null);
+    if (plan.result.outcome === 'HELD') {
+      await recordFailedSiege(plan);
+    } else {
+      await captureCastle(plan);
+    }
+  };
+
+  const recordFailedSiege = async (plan: SiegePlan): Promise<void> => {
+    const attacker = empires.find((empire) => empire.id === plan.attackerId);
     if (!attacker) return;
+    setBesiegeBusy(true);
+    try {
+      await appendWorldEvent(world.id, {
+        type: 'CUSTOM',
+        title: `${attacker.name} fails to take ${plan.castle.name}`,
+        description: `${plan.castle.name} withstands a siege by ${attacker.name} and its garrison holds.`,
+        actorEmpireId: attacker.id,
+        targetEmpireId: plan.holderId,
+        territoryIds: [],
+        metadata: {
+          siege: {
+            castleId: plan.castle.id,
+            castleName: plan.castle.name,
+            outcome: 'HELD',
+            armySize: plan.armySize,
+            engines: plan.engines,
+            seed: plan.result.seed,
+          },
+        },
+        year: plan.year,
+      });
+      const refreshed = await loadWorld();
+      if (!refreshed) {
+        setBesiegeError(
+          'The failed siege was recorded, but the updated map could not be loaded. Refresh the page to see it.',
+        );
+        return;
+      }
+      setTimelineYear(plan.year);
+      selectCastle(plan.castle.id);
+      setBesiegeFeedback({
+        castleId: plan.castle.id,
+        text: `${attacker.name} fails to take ${plan.castle.name} in ${formatYear(plan.year)}.`,
+      });
+    } catch (error) {
+      setBesiegeError(
+        error instanceof Error
+          ? error.message
+          : 'The failed siege could not be recorded.',
+      );
+    } finally {
+      setBesiegeBusy(false);
+    }
+  };
+
+  const captureCastle = async (plan: SiegePlan): Promise<void> => {
+    const castle = plan.castle;
+    const attacker = empires.find((empire) => empire.id === plan.attackerId);
+    if (!attacker || plan.result.outcome === 'HELD') return;
+    const year = plan.year;
 
     setBesiegeBusy(true);
     setBesiegeError(null);
@@ -404,7 +529,14 @@ export default function App() {
         year,
         defenderEmpireId: null,
         attackerEmpireId: attacker.id,
-        siege: { castleId: castle.id },
+        siege: {
+          castleId: castle.id,
+          outcome: plan.result.outcome,
+          armySize: plan.armySize,
+          engines: plan.engines,
+          seed: plan.result.seed,
+          scripted: plan.result.scripted,
+        },
       });
       const refreshed = await loadWorld();
       if (!refreshed) {
@@ -934,23 +1066,73 @@ export default function App() {
                         </option>
                       ))}
                   </select>
+                  <label htmlFor="siege-army">ARMY</label>
+                  <select
+                    id="siege-army"
+                    value={armySize}
+                    disabled={besiegeBusy}
+                    onChange={(event) =>
+                      setArmySize(event.currentTarget.value as ArmySize)
+                    }
+                  >
+                    {ARMY_SIZES.map((size) => (
+                      <option key={size} value={size}>
+                        {ARMY_LABELS[size]}
+                      </option>
+                    ))}
+                  </select>
+                  <label htmlFor="siege-engines">
+                    SIEGE ENGINES (
+                    {ENGINE_LABELS[siegeEngineForYear(year)].plural}):{' '}
+                    {engineCount}
+                  </label>
+                  <input
+                    id="siege-engines"
+                    type="range"
+                    min={MIN_SIEGE_ENGINES}
+                    max={MAX_SIEGE_ENGINES}
+                    value={engineCount}
+                    disabled={besiegeBusy}
+                    onChange={(event) =>
+                      setEngineCount(Number(event.currentTarget.value))
+                    }
+                  />
+                  <label htmlFor="siege-mode">OUTCOME</label>
+                  <select
+                    id="siege-mode"
+                    value={siegeMode}
+                    disabled={besiegeBusy}
+                    onChange={(event) =>
+                      setSiegeMode(
+                        event.currentTarget.value as 'FATE' | 'DECREE',
+                      )
+                    }
+                  >
+                    <option value="FATE">Let the battle decide</option>
+                    <option value="DECREE">Historical decree: it falls</option>
+                  </select>
                   <p className="muted-copy">
-                    Taking {selectedCastleView.castle.name} also brings the land
-                    within about{' '}
+                    {siegeMode === 'DECREE'
+                      ? 'The castle will fall; the scene plays out as a historical record.'
+                      : siegeOdds === null
+                        ? 'Choose a besieging empire to see the odds.'
+                        : `Estimated chance of taking it: ${Math.round(siegeOdds * 100)}%.`}{' '}
+                    Capturing {selectedCastleView.castle.name} also brings the
+                    land within about{' '}
                     {
                       CASTLE_TIER_CONTROL_RADIUS_KM[
                         selectedCastleView.castle.tier
                       ]
                     }{' '}
-                    km under the besieger. Enemy land in that circle is
+                    km under the besieger; enemy land in that circle is
                     conquered.
                   </p>
                   <button
                     className="button-primary"
                     disabled={!besiegerId || besiegeBusy}
-                    onClick={() => void besiegeCastle()}
+                    onClick={layHostSiege}
                   >
-                    {besiegeBusy ? 'Besieging…' : 'Besiege and capture'}
+                    {besiegeBusy ? 'Recording…' : 'Lay siege'}
                   </button>
                   {besiegeError ? (
                     <p className="muted-copy map-hint-error" role="alert">
@@ -1283,6 +1465,31 @@ export default function App() {
         onJumpToEnd={() => setTimelineYear(world.endYear)}
         onPlaybackSpeedChange={setPlaybackSpeed}
       />
+      {siegePlan ? (
+        <SiegeScene
+          castle={siegePlan.castle}
+          result={siegePlan.result}
+          armySize={siegePlan.armySize}
+          engines={siegePlan.engines}
+          attackerName={
+            empires.find((empire) => empire.id === siegePlan.attackerId)
+              ?.name ?? 'The besiegers'
+          }
+          attackerColor={
+            empires.find((empire) => empire.id === siegePlan.attackerId)
+              ?.color ?? '#c9c6b4'
+          }
+          defenderName={
+            empires.find((empire) => empire.id === siegePlan.holderId)?.name ??
+            null
+          }
+          defenderColor={
+            empires.find((empire) => empire.id === siegePlan.holderId)?.color ??
+            null
+          }
+          onFinish={() => void settleSiege(siegePlan)}
+        />
+      ) : null}
     </main>
   );
 }

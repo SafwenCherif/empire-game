@@ -1,5 +1,11 @@
 import { BadRequestException } from '@nestjs/common';
-import { findCastle } from '@empire/domain';
+import {
+  ARMY_SIZES,
+  MAX_SIEGE_ENGINES,
+  MIN_SIEGE_ENGINES,
+  findCastle,
+  type ArmySize,
+} from '@empire/domain';
 import type { Position, TerritoryGeometry } from '@empire/domain';
 
 export interface CreateConquestTerritoryRequest {
@@ -17,7 +23,15 @@ export interface CreateConquestTerritoryRequest {
   attackerEmpireId: string | null;
   newEmpire?: { name: string; color: string } | null;
   /** Set when the land was taken by capturing this castle. */
-  siege?: { castleId: string; castleName: string } | null;
+  siege?: {
+    castleId: string;
+    castleName: string;
+    outcome: 'FALLEN' | 'SURRENDERED';
+    armySize: ArmySize | null;
+    engines: number | null;
+    seed: string | null;
+    scripted: boolean;
+  } | null;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -334,7 +348,44 @@ export function parseCreateConquestTerritoryRequest(
     if (!castle) {
       throw new BadRequestException('siege must reference a known castle.');
     }
-    siege = { castleId: castle.id, castleName: castle.name };
+    const raw = body.siege as Record<string, unknown>;
+    const outcome = raw.outcome ?? 'FALLEN';
+    if (outcome !== 'FALLEN' && outcome !== 'SURRENDERED') {
+      throw new BadRequestException(
+        'A siege that takes land must end in FALLEN or SURRENDERED.',
+      );
+    }
+    const armySize =
+      raw.armySize === undefined || raw.armySize === null
+        ? null
+        : ARMY_SIZES.find((size) => size === raw.armySize);
+    if (armySize === undefined) {
+      throw new BadRequestException('siege.armySize is not supported.');
+    }
+    const engines =
+      raw.engines === undefined || raw.engines === null ? null : raw.engines;
+    if (
+      engines !== null &&
+      (typeof engines !== 'number' ||
+        !Number.isInteger(engines) ||
+        engines < MIN_SIEGE_ENGINES ||
+        engines > MAX_SIEGE_ENGINES)
+    ) {
+      throw new BadRequestException('siege.engines is out of range.');
+    }
+    const seed = raw.seed === undefined || raw.seed === null ? null : raw.seed;
+    if (seed !== null && (typeof seed !== 'string' || seed.length > 64)) {
+      throw new BadRequestException('siege.seed must be a short string.');
+    }
+    siege = {
+      castleId: castle.id,
+      castleName: castle.name,
+      outcome,
+      armySize,
+      engines,
+      seed,
+      scripted: raw.scripted === true,
+    };
   }
 
   return {

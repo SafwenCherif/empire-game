@@ -26,7 +26,7 @@ export type CreateWorldEventInput = Pick<
   | 'targetEmpireId'
   | 'territoryIds'
   | 'metadata'
->;
+> & { year?: number };
 
 export interface CreateConquestTerritoryInput {
   name: string;
@@ -42,7 +42,14 @@ export interface CreateConquestTerritoryInput {
   attackerEmpireId: string | null;
   newEmpire?: { name: string; color: string };
   /** Set when the land is taken by capturing a castle. */
-  siege?: { castleId: string };
+  siege?: {
+    castleId: string;
+    outcome: 'FALLEN' | 'SURRENDERED';
+    armySize: string;
+    engines: number;
+    seed: string;
+    scripted: boolean;
+  };
 }
 
 export interface CreateConquestTerritoryResult {

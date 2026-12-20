@@ -217,12 +217,52 @@ describe('LocalDemoService', () => {
       },
       defenderEmpireId: null,
       attackerEmpireId: empire.id,
-      siege: { castleId: 'bran-castle', castleName: 'Bran Castle' },
+      siege: {
+        castleId: 'bran-castle',
+        castleName: 'Bran Castle',
+        outcome: 'FALLEN',
+        armySize: 'FIELD_ARMY',
+        engines: 3,
+        seed: 'test',
+        scripted: false,
+      },
     });
     const event = result.events.find((entry) => entry.type === 'CONQUEST');
     expect(event?.title).toBe(`${empire.name} captures Bran Castle`);
     expect(event?.metadata).toMatchObject({
-      siege: { castleId: 'bran-castle', castleName: 'Bran Castle' },
+      siege: {
+        castleId: 'bran-castle',
+        castleName: 'Bran Castle',
+        outcome: 'FALLEN',
+        engines: 3,
+      },
     });
+  });
+
+  it('records a custom event in a chosen year', () => {
+    const service = createService({ enabled: true, writes: true });
+    const event = service.createEvent(worldId, {
+      type: 'CUSTOM',
+      title: 'Siege of Bran Castle repelled',
+      description: null,
+      actorEmpireId: null,
+      targetEmpireId: null,
+      territoryIds: [],
+      metadata: { siege: { outcome: 'HELD' } },
+      year: 1050,
+    });
+    expect(event.year).toBe(1050);
+    expect(() =>
+      service.createEvent(worldId, {
+        type: 'CUSTOM',
+        title: 'Out of range',
+        description: null,
+        actorEmpireId: null,
+        targetEmpireId: null,
+        territoryIds: [],
+        metadata: {},
+        year: 99999,
+      }),
+    ).toThrow(BadRequestException);
   });
 });

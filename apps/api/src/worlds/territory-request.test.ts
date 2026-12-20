@@ -180,9 +180,11 @@ describe('parseCreateConquestTerritoryRequest', () => {
         ...validRequest,
         siege: { castleId: 'krak-des-chevaliers', castleName: 'ignored' },
       }).siege,
-    ).toEqual({
+    ).toMatchObject({
       castleId: 'krak-des-chevaliers',
       castleName: 'Krak des Chevaliers',
+      outcome: 'FALLEN',
+      scripted: false,
     });
   });
 
@@ -193,5 +195,46 @@ describe('parseCreateConquestTerritoryRequest', () => {
         siege: { castleId: 'not-a-castle' },
       }),
     ).toThrow(BadRequestException);
+  });
+
+  it('validates siege outcome, army size and engine count', () => {
+    const base = { castleId: 'bran-castle' };
+    expect(() =>
+      parseCreateConquestTerritoryRequest({
+        ...validRequest,
+        siege: { ...base, outcome: 'HELD' },
+      }),
+    ).toThrow(BadRequestException);
+    expect(() =>
+      parseCreateConquestTerritoryRequest({
+        ...validRequest,
+        siege: { ...base, armySize: 'HUGE' },
+      }),
+    ).toThrow(BadRequestException);
+    expect(() =>
+      parseCreateConquestTerritoryRequest({
+        ...validRequest,
+        siege: { ...base, engines: 99 },
+      }),
+    ).toThrow(BadRequestException);
+    expect(
+      parseCreateConquestTerritoryRequest({
+        ...validRequest,
+        siege: {
+          ...base,
+          outcome: 'SURRENDERED',
+          armySize: 'GRAND_ARMY',
+          engines: 4,
+          seed: 'abc',
+          scripted: true,
+        },
+      }).siege,
+    ).toMatchObject({
+      outcome: 'SURRENDERED',
+      armySize: 'GRAND_ARMY',
+      engines: 4,
+      seed: 'abc',
+      scripted: true,
+    });
   });
 });

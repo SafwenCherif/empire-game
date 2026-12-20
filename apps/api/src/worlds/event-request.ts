@@ -9,6 +9,8 @@ export interface CreateEventRequest {
   targetEmpireId: string | null;
   territoryIds: string[];
   metadata: Record<string, unknown>;
+  /** Optional year for the event; defaults to the world's current year. */
+  year?: number;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -65,7 +67,15 @@ export function parseCreateEventRequest(body: unknown): CreateEventRequest {
     throw new BadRequestException('Event metadata must be a JSON object.');
   }
 
+  if (
+    body.year !== undefined &&
+    (typeof body.year !== 'number' || !Number.isSafeInteger(body.year))
+  ) {
+    throw new BadRequestException('year must be a safe integer year.');
+  }
+
   return {
+    ...(typeof body.year === 'number' ? { year: body.year } : {}),
     type: body.type as EventType,
     title: body.title,
     description: typeof body.description === 'string' ? body.description : null,
