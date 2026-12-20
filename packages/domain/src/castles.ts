@@ -1,4 +1,9 @@
-import type { Position, Territory, TerritoryGeometry } from './models.js';
+import type {
+  PolygonGeometry,
+  Position,
+  Territory,
+  TerritoryGeometry,
+} from './models.js';
 
 export const CASTLE_TIERS = ['CITADEL', 'FORTRESS', 'CASTLE'] as const;
 export type CastleTier = (typeof CASTLE_TIERS)[number];
@@ -9,6 +14,21 @@ export const CASTLE_TIER_DEFENSE: Readonly<Record<CastleTier, number>> = {
   FORTRESS: 6,
   CASTLE: 4,
 };
+
+/**
+ * How far a stronghold's control reaches when it is taken: the land around
+ * it that falls to the captor along with the walls.
+ */
+export const CASTLE_TIER_CONTROL_RADIUS_KM: Readonly<
+  Record<CastleTier, number>
+> = {
+  CITADEL: 90,
+  FORTRESS: 65,
+  CASTLE: 45,
+};
+
+/** Territories created by capturing a castle are named with this prefix. */
+export const SIEGE_TERRITORY_PREFIX = 'Lands of ';
 
 export interface Castle {
   id: string;
@@ -371,4 +391,41 @@ export function castleControl(
     fallbackTerritoryId ??= territory.id;
   }
   return { territoryId: fallbackTerritoryId, empireId: null };
+}
+
+const EARTH_RADIUS_KM = 6371.0088;
+
+/** A geodesic-ish circle (as a closed ring) around a point. */
+export function circlePolygon(
+  center: Position,
+  radiusKm: number,
+  steps = 48,
+): PolygonGeometry {
+  const [lng, lat] = center;
+  const latRadians = (lat * Math.PI) / 180;
+  const dLat = (radiusKm / EARTH_RADIUS_KM) * (180 / Math.PI);
+  // Longitude degrees shrink with latitude; clamp to avoid blow-up near poles.
+  const dLng = dLat / Math.max(Math.cos(latRadians), 0.05);
+  const ring: Position[] = [];
+  for (let step = 0; step < steps; step += 1) {
+    const angle = (step / steps) * 2 * Math.PI;
+    ring.push([
+      Math.max(-180, Math.min(180, lng + dLng * Math.cos(angle))),
+      Math.max(-85, Math.min(85, lat + dLat * Math.sin(angle))),
+    ]);
+  }
+  ring.push(ring[0]!);
+  return { type: 'Polygon', coordinates: [ring] };
+}
+
+/** The land that comes under an empire's control when it takes this castle. */
+export function siegeRegion(entry: Castle): PolygonGeometry {
+  return circlePolygon(
+    entry.position,
+    CASTLE_TIER_CONTROL_RADIUS_KM[entry.tier],
+  );
+}
+
+export function findCastle(castleId: string): Castle | undefined {
+  return CASTLES.find((entry) => entry.id === castleId);
 }

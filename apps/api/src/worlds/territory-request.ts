@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { findCastle } from '@empire/domain';
 import type { Position, TerritoryGeometry } from '@empire/domain';
 
 export interface CreateConquestTerritoryRequest {
@@ -15,6 +16,8 @@ export interface CreateConquestTerritoryRequest {
   defenderEmpireId: string | null;
   attackerEmpireId: string | null;
   newEmpire?: { name: string; color: string } | null;
+  /** Set when the land was taken by capturing this castle. */
+  siege?: { castleId: string; castleName: string } | null;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -322,9 +325,22 @@ export function parseCreateConquestTerritoryRequest(
     });
   }
 
+  let siege: CreateConquestTerritoryRequest['siege'] = null;
+  if (body.siege !== undefined && body.siege !== null) {
+    const castle =
+      isObject(body.siege) && typeof body.siege.castleId === 'string'
+        ? findCastle(body.siege.castleId)
+        : undefined;
+    if (!castle) {
+      throw new BadRequestException('siege must reference a known castle.');
+    }
+    siege = { castleId: castle.id, castleName: castle.name };
+  }
+
   return {
     name: body.name.trim(),
     geometry: parseGeometry(body.geometry, true, !geometryProcessed),
+    ...(siege ? { siege } : {}),
     geometryProcessed,
     ...(geometryRevisions ? { geometryRevisions } : {}),
     ...(typeof year === 'number' ? { year } : {}),

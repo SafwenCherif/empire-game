@@ -264,12 +264,18 @@ export class LocalDemoService {
         year,
         sequence: nextSequence,
         type: 'CONQUEST',
-        title:
-          defeatedNames.length > 0
+        title: request.siege
+          ? defeatedNames.length > 0
+            ? `${attacker.name} takes ${request.siege.castleName} from ${defeatedNames.join(', ')}`
+            : `${attacker.name} captures ${request.siege.castleName}`
+          : defeatedNames.length > 0
             ? `${attacker.name} conquers ${territory.name} from ${defeatedNames.join(', ')}`
             : `${attacker.name} claims ${territory.name}`,
-        description:
-          defeatedNames.length > 0
+        description: request.siege
+          ? defeatedNames.length > 0
+            ? `${request.siege.castleName} falls after a siege, and the land around it changes hands from ${defeatedNames.join(', ')}.`
+            : `${request.siege.castleName} is taken and the surrounding free land comes under ${attacker.name}.`
+          : defeatedNames.length > 0
             ? `${territory.name} changes hands after a border campaign against ${defeatedNames.join(', ')}.`
             : `${territory.name} is claimed as free land.`,
         actorEmpireId: attacker.id,
@@ -279,6 +285,14 @@ export class LocalDemoService {
           result: 'VICTORY',
           drawnTerritory: true,
           freeLand: true,
+          ...(request.siege
+            ? {
+                siege: {
+                  castleId: request.siege.castleId,
+                  castleName: request.siege.castleName,
+                },
+              }
+            : {}),
           ...(geometryRevisions.length > 0
             ? {
                 geometryRevisions: structuredClone(geometryRevisions),

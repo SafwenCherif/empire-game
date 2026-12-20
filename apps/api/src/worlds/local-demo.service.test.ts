@@ -197,4 +197,32 @@ describe('LocalDemoService', () => {
     });
     expect(service.getWorld(worldId).world.currentYear).toBe(1001);
   });
+
+  it('records the castle in the event when land is taken by a siege', () => {
+    const service = createService({ enabled: true, writes: true });
+    const { empire } = createEmpire(service);
+    const result = service.createConquestTerritory(worldId, {
+      name: 'Lands of Bran Castle',
+      geometry: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [24, 45],
+            [26, 45],
+            [26, 46],
+            [24, 46],
+            [24, 45],
+          ],
+        ],
+      },
+      defenderEmpireId: null,
+      attackerEmpireId: empire.id,
+      siege: { castleId: 'bran-castle', castleName: 'Bran Castle' },
+    });
+    const event = result.events.find((entry) => entry.type === 'CONQUEST');
+    expect(event?.title).toBe(`${empire.name} captures Bran Castle`);
+    expect(event?.metadata).toMatchObject({
+      siege: { castleId: 'bran-castle', castleName: 'Bran Castle' },
+    });
+  });
 });

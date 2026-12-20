@@ -6,7 +6,16 @@ import {
   useMemo,
   useState,
 } from 'react';
-import { castleControl, castlesAtYear, SimulationEngine } from '@empire/domain';
+import {
+  CASTLE_TIER_CONTROL_RADIUS_KM,
+  castleControl,
+  castlesAtYear,
+  circlePolygon,
+  geometryContainsPoint,
+  SIEGE_TERRITORY_PREFIX,
+  siegeRegion,
+  SimulationEngine,
+} from '@empire/domain';
 import type { TerritoryGeometry } from '@empire/domain';
 const WorldMap = lazy(() => import('./features/map/world-map.tsx'));
 import {
@@ -120,6 +129,13 @@ export default function App() {
   const [drawnConquestError, setDrawnConquestError] = useState<string | null>(
     null,
   );
+  const [besiegerId, setBesiegerId] = useState('');
+  const [besiegeBusy, setBesiegeBusy] = useState(false);
+  const [besiegeError, setBesiegeError] = useState<string | null>(null);
+  const [besiegeFeedback, setBesiegeFeedback] = useState<{
+    castleId: string;
+    text: string;
+  } | null>(null);
   const simulationEngine = useMemo(
     () => (snapshot ? new SimulationEngine(snapshot) : null),
     [snapshot],
@@ -155,6 +171,11 @@ export default function App() {
     setConquestError(null);
     setConquestFeedback(null);
   }, [selectedTerritoryId]);
+
+  useEffect(() => {
+    setBesiegerId('');
+    setBesiegeError(null);
+  }, [selectedCastleId]);
 
   const loadWorld = useCallback(
     async (signal?: AbortSignal): Promise<boolean> => {
@@ -318,6 +339,97 @@ export default function App() {
       setConfirmingConquest(false);
     } finally {
       setConquestBusy(false);
+    }
+  };
+
+  const besiegeCastle = async (): Promise<void> => {
+    if (!IS_LOCAL_DEMO_MODE || !selectedCastleView || !besiegerId) return;
+    const castle = selectedCastleView.castle;
+    const attacker = empires.find((empire) => empire.id === besiegerId);
+    if (!attacker) return;
+
+    setBesiegeBusy(true);
+    setBesiegeError(null);
+    setBesiegeFeedback(null);
+    try {
+      // The land that falls with the castle: a circle sized by its tier, cut
+      // to real land, always keeping the castle's own ground.
+      const landAround = clipDrawnToLand(siegeRegion(castle));
+      const region = unionGeometries([
+        ...(landAround ? [landAround] : []),
+        circlePolygon(castle.position, 3),
+      ])!;
+
+      const ownMask = unionGeometries(
+        territories
+          .filter((territory) => state.ownership[territory.id] === attacker.id)
+          .map((territory) => territory.geometry),
+      );
+      const claimGeometry = ownMask
+        ? subtractGeometry(region, ownMask)
+        : region;
+      if (
+        !claimGeometry ||
+        !geometryContainsPoint(claimGeometry, castle.position)
+      ) {
+        throw new Error(
+          `${castle.name} already stands on land held by ${attacker.name}.`,
+        );
+      }
+
+      // Enemy land inside the circle is taken, not respected.
+      const geometryRevisions = territories.flatMap((territory) => {
+        const ownerId = state.ownership[territory.id] ?? null;
+        if (
+          ownerId === null ||
+          ownerId === attacker.id ||
+          territory.areaSqKm <= 0 ||
+          intersectGeometries(region, territory.geometry) === null
+        ) {
+          return [];
+        }
+        return [
+          {
+            territoryId: territory.id,
+            geometry: subtractGeometry(territory.geometry, region),
+          },
+        ];
+      });
+
+      const result = await createConquestTerritory(world.id, {
+        name: `${SIEGE_TERRITORY_PREFIX}${castle.name}`,
+        geometry: claimGeometry,
+        geometryProcessed: true,
+        geometryRevisions,
+        year,
+        defenderEmpireId: null,
+        attackerEmpireId: attacker.id,
+        siege: { castleId: castle.id },
+      });
+      const refreshed = await loadWorld();
+      if (!refreshed) {
+        setBesiegeError(
+          'The siege was recorded, but the updated map could not be loaded. Refresh the page to see it.',
+        );
+        return;
+      }
+      setTimelineYear(year);
+      selectCastle(castle.id);
+      const event = result.events.find((entry) => entry.type === 'CONQUEST');
+      setBesiegeFeedback({
+        castleId: castle.id,
+        text: event?.title
+          ? `${event.title} in ${formatYear(event.year)}.`
+          : `${attacker.name} captured ${castle.name}.`,
+      });
+    } catch (error) {
+      setBesiegeError(
+        error instanceof Error
+          ? error.message
+          : 'The siege could not be recorded.',
+      );
+    } finally {
+      setBesiegeBusy(false);
     }
   };
 
@@ -795,10 +907,64 @@ export default function App() {
                 </div>
               ) : null}
               <div className="panel-divider" />
-              <p className="muted-copy">
-                Sieges are coming in a later phase: attack this stronghold and
-                take the land around it.
-              </p>
+              {IS_LOCAL_DEMO_MODE ? (
+                <div className="local-action">
+                  <div className="panel-kicker">LOCAL DEMO / SIEGE</div>
+                  <label htmlFor="siege-attacker">BESIEGING EMPIRE</label>
+                  <select
+                    id="siege-attacker"
+                    value={besiegerId}
+                    disabled={besiegeBusy}
+                    onChange={(event) => {
+                      setBesiegerId(event.currentTarget.value);
+                      setBesiegeError(null);
+                      setBesiegeFeedback(null);
+                    }}
+                  >
+                    <option value="">Choose an empire</option>
+                    {empires
+                      .filter(
+                        (empire) =>
+                          state.activeEmpireIds.includes(empire.id) &&
+                          empire.id !== selectedCastleView.control.empireId,
+                      )
+                      .map((empire) => (
+                        <option key={empire.id} value={empire.id}>
+                          {empire.name}
+                        </option>
+                      ))}
+                  </select>
+                  <p className="muted-copy">
+                    Taking {selectedCastleView.castle.name} also brings the land
+                    within about{' '}
+                    {
+                      CASTLE_TIER_CONTROL_RADIUS_KM[
+                        selectedCastleView.castle.tier
+                      ]
+                    }{' '}
+                    km under the besieger. Enemy land in that circle is
+                    conquered.
+                  </p>
+                  <button
+                    className="button-primary"
+                    disabled={!besiegerId || besiegeBusy}
+                    onClick={() => void besiegeCastle()}
+                  >
+                    {besiegeBusy ? 'Besieging…' : 'Besiege and capture'}
+                  </button>
+                  {besiegeError ? (
+                    <p className="muted-copy map-hint-error" role="alert">
+                      {besiegeError}
+                    </p>
+                  ) : null}
+                  {besiegeFeedback?.castleId ===
+                  selectedCastleView.castle.id ? (
+                    <p className="muted-copy" role="status">
+                      {besiegeFeedback.text}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
             </section>
           ) : selectedTerritory ? (
             <section className="detail-section">

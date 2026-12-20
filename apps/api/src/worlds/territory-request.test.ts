@@ -173,4 +173,25 @@ describe('parseCreateConquestTerritoryRequest', () => {
       }),
     ).toThrow(BadRequestException);
   });
+
+  it('accepts a siege for a known castle and attaches its name', () => {
+    expect(
+      parseCreateConquestTerritoryRequest({
+        ...validRequest,
+        siege: { castleId: 'krak-des-chevaliers', castleName: 'ignored' },
+      }).siege,
+    ).toEqual({
+      castleId: 'krak-des-chevaliers',
+      castleName: 'Krak des Chevaliers',
+    });
+  });
+
+  it('rejects a siege for an unknown castle', () => {
+    expect(() =>
+      parseCreateConquestTerritoryRequest({
+        ...validRequest,
+        siege: { castleId: 'not-a-castle' },
+      }),
+    ).toThrow(BadRequestException);
+  });
 });

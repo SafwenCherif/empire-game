@@ -62,6 +62,10 @@ function normalizeGeometry(
   const validPolygons = polygons.flatMap((coordinates) => {
     const rings = cleanPolygonRings(coordinates as Position[][]);
     if (rings.length === 0) return [];
+    // Un-kinking treats every ring as its own polygon, which turns holes into
+    // separate islands. Polygons with holes come from boolean operations and
+    // are already valid, so only single-ring shapes need the repair.
+    if (rings.length > 1) return [rings];
     const result = unkinkPolygon({
       type: 'Feature',
       properties: {},

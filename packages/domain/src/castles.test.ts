@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   CASTLES,
+  CASTLE_TIER_CONTROL_RADIUS_KM,
+  circlePolygon,
+  findCastle,
+  siegeRegion,
   CASTLE_TIERS,
   castleControl,
   castlesAtYear,
@@ -71,5 +75,43 @@ describe('castle control', () => {
       territoryId: null,
       empireId: null,
     });
+  });
+});
+
+function haversineKm(a: [number, number], b: [number, number]): number {
+  const rad = Math.PI / 180;
+  const dLat = (b[1] - a[1]) * rad;
+  const dLng = (b[0] - a[0]) * rad;
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(a[1] * rad) * Math.cos(b[1] * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371.0088 * Math.asin(Math.sqrt(h));
+}
+
+describe('siege regions', () => {
+  it('builds a closed circle at the requested radius', () => {
+    const center: [number, number] = [28.9, 41];
+    const circle = circlePolygon(center, 50);
+    const ring = circle.coordinates[0]!;
+    expect(ring[0]).toEqual(ring[ring.length - 1]);
+    for (const point of ring) {
+      expect(haversineKm(center, point as [number, number])).toBeGreaterThan(
+        48,
+      );
+      expect(haversineKm(center, point as [number, number])).toBeLessThan(52);
+    }
+    expect(geometryContainsPoint(circle, center)).toBe(true);
+  });
+
+  it('scales the region with the castle tier and contains the castle', () => {
+    const citadel = findCastle('krak-des-chevaliers')!;
+    const castle = findCastle('bran-castle')!;
+    expect(citadel.tier).toBe('CITADEL');
+    expect(CASTLE_TIER_CONTROL_RADIUS_KM[citadel.tier]).toBeGreaterThan(
+      CASTLE_TIER_CONTROL_RADIUS_KM[castle.tier],
+    );
+    expect(geometryContainsPoint(siegeRegion(citadel), citadel.position)).toBe(
+      true,
+    );
   });
 });

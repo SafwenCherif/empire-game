@@ -41,6 +41,8 @@ export interface CreateConquestTerritoryInput {
   defenderEmpireId: string | null;
   attackerEmpireId: string | null;
   newEmpire?: { name: string; color: string };
+  /** Set when the land is taken by capturing a castle. */
+  siege?: { castleId: string };
 }
 
 export interface CreateConquestTerritoryResult {

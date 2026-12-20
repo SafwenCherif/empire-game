@@ -16,6 +16,7 @@ import type {
   GeoJsonProperties,
   Geometry,
 } from 'geojson';
+import { SIEGE_TERRITORY_PREFIX } from '@empire/domain';
 import type {
   Castle,
   CastleControl,
@@ -161,6 +162,23 @@ function createCastleIcon(color: string): ImageData {
   ctx.arc(32, 40, 4, Math.PI, 0);
   ctx.fill();
   return ctx.getImageData(0, 0, size, size);
+}
+
+/**
+ * Registers an icon for every owner colour in use *before* the data reaches
+ * the map. Relying on `styleimagemissing` alone can leave an icon-less label
+ * until the next re-layout.
+ */
+function ensureCastleImages(
+  map: MapLibreMap,
+  data: FeatureCollection<Geometry, CastleProperties>,
+): void {
+  for (const feature of data.features) {
+    const id = `${CASTLE_IMAGE_PREFIX}${feature.properties.color}`;
+    if (/^#[0-9a-f]{6}$/i.test(feature.properties.color) && !map.hasImage(id)) {
+      map.addImage(id, createCastleIcon(feature.properties.color));
+    }
+  }
 }
 
 interface WorldMapProps {
@@ -409,8 +427,14 @@ export default function WorldMap({
     const map = mapRef.current;
     if (!map) return;
     for (const marker of labelMarkersRef.current) marker.remove();
-    labelMarkersRef.current = latestPropsRef.current.data.features.map(
-      (feature) => {
+    // A captured castle's land is labelled by the castle itself; a second
+    // label would sit right on top of its icon.
+    labelMarkersRef.current = latestPropsRef.current.data.features
+      .filter(
+        (feature) =>
+          !feature.properties.name.startsWith(SIEGE_TERRITORY_PREFIX),
+      )
+      .map((feature) => {
         const label = document.createElement('span');
         label.className = 'territory-map-label';
         label.textContent = feature.properties.name;
@@ -422,8 +446,7 @@ export default function WorldMap({
         return new Marker({ element: label, anchor: 'center' })
           .setLngLat(labelPosition(feature.geometry))
           .addTo(map);
-      },
-    );
+      });
   };
 
   const updateDrawingSource = (points: Position[]): void => {
@@ -587,6 +610,7 @@ export default function WorldMap({
           'line-width': 1.25,
         },
       });
+      ensureCastleImages(map, latestPropsRef.current.castleData);
       map.addSource(CASTLE_SOURCE, {
         type: 'geojson',
         data: latestPropsRef.current.castleData,
@@ -805,8 +829,12 @@ export default function WorldMap({
   }, [borderCollection, featureCollection]);
 
   useEffect(() => {
-    const source = mapRef.current?.getSource(CASTLE_SOURCE);
-    if (source instanceof GeoJSONSource) source.setData(castleCollection);
+    const map = mapRef.current;
+    const source = map?.getSource(CASTLE_SOURCE);
+    if (map && source instanceof GeoJSONSource) {
+      ensureCastleImages(map, castleCollection);
+      source.setData(castleCollection);
+    }
   }, [castleCollection]);
 
   useEffect(() => {
