@@ -7,6 +7,7 @@ interface SimulatorStore {
   error: string | null;
   selectedTerritoryId: string | null;
   selectedEmpireId: string | null;
+  selectedCastleId: string | null;
   timelineYear: number | null;
   isPlaying: boolean;
   playbackSpeed: 1 | 2 | 4;
@@ -15,6 +16,7 @@ interface SimulatorStore {
   setError: (error: string | null) => void;
   selectTerritory: (territoryId: string | null) => void;
   selectEmpire: (empireId: string | null) => void;
+  selectCastle: (castleId: string | null) => void;
   setTimelineYear: (year: number) => void;
   togglePlayback: () => void;
   stepBackward: () => void;
@@ -28,6 +30,7 @@ export const useSimulatorStore = create<SimulatorStore>((set) => ({
   error: null,
   selectedTerritoryId: null,
   selectedEmpireId: null,
+  selectedCastleId: null,
   timelineYear: null,
   isPlaying: false,
   playbackSpeed: 1,
@@ -37,15 +40,30 @@ export const useSimulatorStore = create<SimulatorStore>((set) => ({
       error: null,
       selectedEmpireId: null,
       selectedTerritoryId: null,
+      selectedCastleId: null,
       timelineYear: snapshot.world.currentYear,
       isPlaying: false,
     }),
   setLoading: (isLoading) => set({ isLoading }),
   setError: (error) => set({ error }),
   selectTerritory: (selectedTerritoryId) =>
-    set({ selectedTerritoryId, selectedEmpireId: null }),
+    set({
+      selectedTerritoryId,
+      selectedEmpireId: null,
+      selectedCastleId: null,
+    }),
   selectEmpire: (selectedEmpireId) =>
-    set({ selectedEmpireId, selectedTerritoryId: null }),
+    set({
+      selectedEmpireId,
+      selectedTerritoryId: null,
+      selectedCastleId: null,
+    }),
+  selectCastle: (selectedCastleId) =>
+    set({
+      selectedCastleId,
+      selectedTerritoryId: null,
+      selectedEmpireId: null,
+    }),
   setTimelineYear: (year) =>
     set((state) => ({
       timelineYear: state.snapshot

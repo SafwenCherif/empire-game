@@ -17,6 +17,9 @@ import type {
   Geometry,
 } from 'geojson';
 import type {
+  Castle,
+  CastleControl,
+  CastleTier,
   Empire,
   Position,
   PolygonGeometry,
@@ -35,6 +38,25 @@ const DRAW_FILL_LAYER = 'territory-draft-fill';
 const DRAW_LINE_LAYER = 'territory-draft-line';
 const DRAW_POINTS_LAYER = 'territory-draft-points';
 const NEUTRAL_COLOR = '#777972';
+const CASTLE_SOURCE = 'world-castles';
+const CASTLE_RING_LAYER = 'castle-selected-ring';
+// Strongholds only appear once the player zooms in; bigger ones appear first
+// so the map stays readable. (Default view is zoom 3.3.)
+const CASTLE_TIER_MIN_ZOOM: Readonly<Record<CastleTier, number>> = {
+  CITADEL: 4.2,
+  FORTRESS: 4.9,
+  CASTLE: 5.6,
+};
+const CASTLE_TIER_SIZE: Readonly<Record<CastleTier, number>> = {
+  CITADEL: 0.62,
+  FORTRESS: 0.5,
+  CASTLE: 0.4,
+};
+const castleLayerId = (tier: CastleTier): string =>
+  `castle-${tier.toLowerCase()}`;
+const CASTLE_LAYER_IDS = (
+  Object.keys(CASTLE_TIER_MIN_ZOOM) as CastleTier[]
+).map(castleLayerId);
 // Minimum screen-pixel distance between sampled freehand points. Keeps the
 // traced polygon detailed enough to follow coastlines without exploding into
 // thousands of vertices.
@@ -44,6 +66,7 @@ setWorkerUrl(maplibreWorkerUrl);
 
 const BASE_MAP_STYLE: StyleSpecification = {
   version: 8,
+  glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
   sources: {
     openstreetmap: {
       type: 'raster',
@@ -80,7 +103,70 @@ interface BorderProperties {
   isFocused: boolean;
 }
 
+export interface CastleOnMap {
+  castle: Castle;
+  control: CastleControl;
+}
+
+interface CastleProperties {
+  castleId: string;
+  name: string;
+  tier: CastleTier;
+  color: string;
+}
+
+const CASTLE_IMAGE_PREFIX = 'castle-';
+
+/**
+ * Draws a castle in the owner's colour with a light outline baked in, so it
+ * stays readable on top of that same owner's territory fill. Images are
+ * created on demand per colour (see the `styleimagemissing` handler).
+ */
+function createCastleIcon(color: string): ImageData {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const silhouette = (dx: number, dy: number): void => {
+    const tower = (x: number, top: number, width: number): void => {
+      ctx.fillRect(x + dx, top + dy, width, 56 - top);
+      for (let mx = x; mx < x + width - 2; mx += 7) {
+        ctx.fillRect(mx + dx, top - 6 + dy, 4, 6);
+      }
+    };
+    ctx.fillRect(10 + dx, 30 + dy, 44, 26);
+    tower(6, 20, 14);
+    tower(44, 20, 14);
+    tower(24, 10, 16);
+  };
+  ctx.fillStyle = '#f1ecd6';
+  for (const [dx, dy] of [
+    [-3, 0],
+    [3, 0],
+    [0, -3],
+    [0, 3],
+    [-2, -2],
+    [2, -2],
+    [-2, 2],
+    [2, 2],
+  ] as const) {
+    silhouette(dx, dy);
+  }
+  ctx.fillStyle = color;
+  silhouette(0, 0);
+  ctx.fillStyle = '#10181a';
+  ctx.fillRect(28, 40, 8, 16);
+  ctx.beginPath();
+  ctx.arc(32, 40, 4, Math.PI, 0);
+  ctx.fill();
+  return ctx.getImageData(0, 0, size, size);
+}
+
 interface WorldMapProps {
+  castles: readonly CastleOnMap[];
+  selectedCastleId: string | null;
+  onSelectCastle: (castleId: string | null) => void;
   territories: readonly Territory[];
   empires: readonly Empire[];
   ownership: Readonly<Record<string, string | null>>;
@@ -92,6 +178,9 @@ interface WorldMapProps {
 }
 
 interface LatestMapProps {
+  castleData: FeatureCollection<Geometry, CastleProperties>;
+  selectedCastleId: string | null;
+  onSelectCastle: (castleId: string | null) => void;
   data: FeatureCollection<TerritoryGeometry, TerritoryProperties>;
   borderData: FeatureCollection<TerritoryGeometry, BorderProperties>;
   selectedTerritoryId: string | null;
@@ -164,6 +253,9 @@ function drawingCollection(points: Position[]): FeatureCollection {
 }
 
 export default function WorldMap({
+  castles,
+  selectedCastleId,
+  onSelectCastle,
   territories,
   empires,
   ownership,
@@ -186,6 +278,9 @@ export default function WorldMap({
   const [isDrawing, setIsDrawing] = useState(false);
   const [pointCount, setPointCount] = useState(0);
   const latestPropsRef = useRef<LatestMapProps>({
+    castleData: { type: 'FeatureCollection', features: [] },
+    selectedCastleId,
+    onSelectCastle,
     data: EMPTY_COLLECTION,
     borderData: { type: 'FeatureCollection', features: [] },
     selectedTerritoryId,
@@ -220,6 +315,30 @@ export default function WorldMap({
         });
     return { type: 'FeatureCollection', features } as const;
   }, [empires, focusedEmpireId, ownership, territories]);
+
+  const castleCollection = useMemo(() => {
+    const colorByEmpire = new Map(
+      empires.map((empire) => [empire.id, empire.color]),
+    );
+    const features: Feature<Geometry, CastleProperties>[] = castles.map(
+      ({ castle, control }) => ({
+        type: 'Feature',
+        properties: {
+          castleId: castle.id,
+          name: castle.name,
+          tier: castle.tier,
+          color:
+            (control.empireId && colorByEmpire.get(control.empireId)) ||
+            '#6f6c5c',
+        },
+        geometry: { type: 'Point', coordinates: castle.position },
+      }),
+    );
+    return { type: 'FeatureCollection', features } as FeatureCollection<
+      Geometry,
+      CastleProperties
+    >;
+  }, [castles, empires]);
 
   const borderCollection = useMemo(() => {
     const ownedGroups = new Map<string, TerritoryGeometry[]>();
@@ -276,6 +395,9 @@ export default function WorldMap({
   }, [empires, focusedEmpireId, ownership, territories]);
 
   latestPropsRef.current = {
+    castleData: castleCollection,
+    selectedCastleId,
+    onSelectCastle,
     data: featureCollection,
     borderData: borderCollection,
     selectedTerritoryId,
@@ -406,6 +528,10 @@ export default function WorldMap({
       maxZoom: 9,
     });
     mapRef.current = map;
+    // Dev-only handle so browser tests can drive the map camera.
+    if (import.meta.env.DEV) {
+      (window as unknown as { __empireMap?: MapLibreMap }).__empireMap = map;
+    }
     map.addControl(
       new NavigationControl({ visualizePitch: true }),
       'top-right',
@@ -460,6 +586,81 @@ export default function WorldMap({
           ],
           'line-width': 1.25,
         },
+      });
+      map.addSource(CASTLE_SOURCE, {
+        type: 'geojson',
+        data: latestPropsRef.current.castleData,
+      });
+      map.on('styleimagemissing', (event) => {
+        if (!event.id.startsWith(CASTLE_IMAGE_PREFIX)) return;
+        const color = event.id.slice(CASTLE_IMAGE_PREFIX.length);
+        if (!/^#[0-9a-f]{6}$/i.test(color) || map.hasImage(event.id)) return;
+        map.addImage(event.id, createCastleIcon(color));
+      });
+      for (const tier of Object.keys(CASTLE_TIER_MIN_ZOOM) as CastleTier[]) {
+        const minZoom = CASTLE_TIER_MIN_ZOOM[tier];
+        const size = CASTLE_TIER_SIZE[tier];
+        map.addLayer({
+          id: castleLayerId(tier),
+          type: 'symbol',
+          source: CASTLE_SOURCE,
+          minzoom: minZoom,
+          filter: ['==', ['get', 'tier'], tier],
+          layout: {
+            'icon-image': ['concat', CASTLE_IMAGE_PREFIX, ['get', 'color']],
+            'icon-size': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              minZoom,
+              size * 0.8,
+              minZoom + 3,
+              size * 1.5,
+            ],
+            'icon-allow-overlap': tier === 'CITADEL',
+            'text-field': [
+              'step',
+              ['zoom'],
+              '',
+              minZoom + 0.8,
+              ['get', 'name'],
+            ],
+            'text-font': ['Open Sans Semibold', 'Arial Unicode MS Bold'],
+            'text-size': 11,
+            'text-anchor': 'top',
+            'text-offset': [0, 1.1],
+            'text-optional': true,
+            'text-max-width': 9,
+          },
+          paint: {
+            'text-color': '#ece9d8',
+            'text-halo-color': '#0d1517',
+            'text-halo-width': 1.4,
+          },
+        });
+      }
+      map.addLayer({
+        id: CASTLE_RING_LAYER,
+        type: 'circle',
+        source: CASTLE_SOURCE,
+        filter: ['==', ['get', 'castleId'], ''],
+        paint: {
+          'circle-radius': 20,
+          'circle-color': 'rgba(255,255,255,0.08)',
+          'circle-stroke-color': '#ffffff',
+          'circle-stroke-width': 2,
+        },
+      });
+      map.setFilter(CASTLE_RING_LAYER, [
+        '==',
+        ['get', 'castleId'],
+        latestPropsRef.current.selectedCastleId ?? '',
+      ]);
+      map.on('mousemove', CASTLE_LAYER_IDS, () => {
+        if (!drawingRef.current) map.getCanvas().style.cursor = 'pointer';
+      });
+      map.on('mouseleave', CASTLE_LAYER_IDS, () => {
+        if (!drawingRef.current) map.getCanvas().style.cursor = '';
       });
       map.addLayer({
         id: DRAW_FILL_LAYER,
@@ -562,6 +763,14 @@ export default function WorldMap({
 
       map.on('click', (event) => {
         if (drawingRef.current) return;
+        const castleHits = map.queryRenderedFeatures(event.point, {
+          layers: CASTLE_LAYER_IDS,
+        });
+        const castleId = castleHits[0]?.properties?.castleId;
+        if (typeof castleId === 'string') {
+          latestPropsRef.current.onSelectCastle(castleId);
+          return;
+        }
         const features = map.queryRenderedFeatures(event.point, {
           layers: [FILL_LAYER],
         });
@@ -594,6 +803,35 @@ export default function WorldMap({
     if (borderSource instanceof GeoJSONSource)
       borderSource.setData(borderCollection);
   }, [borderCollection, featureCollection]);
+
+  useEffect(() => {
+    const source = mapRef.current?.getSource(CASTLE_SOURCE);
+    if (source instanceof GeoJSONSource) source.setData(castleCollection);
+  }, [castleCollection]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.getLayer(CASTLE_RING_LAYER)) return;
+    map.setFilter(CASTLE_RING_LAYER, [
+      '==',
+      ['get', 'castleId'],
+      selectedCastleId ?? '',
+    ]);
+    if (!selectedCastleId) return;
+    const entry = castles.find((view) => view.castle.id === selectedCastleId);
+    if (!entry) return;
+    const minZoom = CASTLE_TIER_MIN_ZOOM[entry.castle.tier];
+    if (
+      map.getZoom() < minZoom ||
+      !map.getBounds().contains(entry.castle.position)
+    ) {
+      map.flyTo({
+        center: entry.castle.position,
+        zoom: Math.max(map.getZoom(), minZoom + 0.5),
+        duration: 500,
+      });
+    }
+  }, [castles, selectedCastleId]);
 
   useEffect(() => {
     const map = mapRef.current;

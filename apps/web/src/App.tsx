@@ -6,7 +6,7 @@ import {
   useMemo,
   useState,
 } from 'react';
-import { SimulationEngine } from '@empire/domain';
+import { castleControl, castlesAtYear, SimulationEngine } from '@empire/domain';
 import type { TerritoryGeometry } from '@empire/domain';
 const WorldMap = lazy(() => import('./features/map/world-map.tsx'));
 import {
@@ -93,6 +93,8 @@ export default function App() {
   const setError = useSimulatorStore((state) => state.setError);
   const selectTerritory = useSimulatorStore((state) => state.selectTerritory);
   const selectEmpire = useSimulatorStore((state) => state.selectEmpire);
+  const selectedCastleId = useSimulatorStore((state) => state.selectedCastleId);
+  const selectCastle = useSimulatorStore((state) => state.selectCastle);
   const [attackerEmpireId, setAttackerEmpireId] = useState('');
   const [confirmingConquest, setConfirmingConquest] = useState(false);
   const [conquestBusy, setConquestBusy] = useState(false);
@@ -132,6 +134,17 @@ export default function App() {
     if (!simulationEngine || visibleYear === null) return [];
     return simulationEngine.getTerritoriesForYear(visibleYear);
   }, [simulationEngine, visibleYear]);
+  const castleViews = useMemo(() => {
+    if (!reconstructedState || visibleYear === null) return [];
+    return castlesAtYear(visibleYear).map((castle) => ({
+      castle,
+      control: castleControl(
+        castle,
+        territoriesForTimeline,
+        reconstructedState.ownership,
+      ),
+    }));
+  }, [reconstructedState, territoriesForTimeline, visibleYear]);
   const advanceYear = useCallback(() => {
     if (snapshot) stepForward(snapshot.world.endYear);
   }, [snapshot, stepForward]);
@@ -231,6 +244,19 @@ export default function App() {
   const selectedEmpire = empires.find(
     (empire) => empire.id === selectedEmpireId,
   );
+  const selectedCastleView = castleViews.find(
+    (view) => view.castle.id === selectedCastleId,
+  );
+  const selectedCastleOwner = selectedCastleView
+    ? empires.find(
+        (empire) => empire.id === selectedCastleView.control.empireId,
+      )
+    : undefined;
+  const selectedCastleTerritory = selectedCastleView
+    ? territories.find(
+        (territory) => territory.id === selectedCastleView.control.territoryId,
+      )
+    : undefined;
   const availableAttackers = empires.filter(
     (empire) =>
       state.activeEmpireIds.includes(empire.id) &&
@@ -458,6 +484,9 @@ export default function App() {
               territories={territories}
               empires={empires}
               ownership={state.ownership}
+              castles={castleViews}
+              selectedCastleId={selectedCastleId}
+              onSelectCastle={selectCastle}
               selectedTerritoryId={selectedTerritoryId}
               focusedEmpireId={selectedEmpireId}
               canDraw={IS_LOCAL_DEMO_MODE && world.status === 'ACTIVE'}
@@ -715,6 +744,61 @@ export default function App() {
                   {drawnConquestError}
                 </p>
               ) : null}
+            </section>
+          ) : selectedCastleView ? (
+            <section className="detail-section">
+              <div className="panel-kicker">
+                {selectedCastleView.castle.tier} / SELECTED
+              </div>
+              <div className="detail-title-row">
+                <h2>{selectedCastleView.castle.name}</h2>
+                <button
+                  className="icon-button"
+                  aria-label="Clear selection"
+                  onClick={() => selectCastle(null)}
+                >
+                  ×
+                </button>
+              </div>
+              <div className="owner-card">
+                <span
+                  className="empire-swatch large"
+                  style={{
+                    backgroundColor: selectedCastleOwner?.color ?? '#777972',
+                  }}
+                />
+                <div>
+                  <span className="field-label">HELD BY</span>
+                  <strong>
+                    {selectedCastleOwner?.name ?? 'No empire (unclaimed land)'}
+                  </strong>
+                </div>
+              </div>
+              <div className="fact-row">
+                <span>Region</span>
+                <strong>{selectedCastleView.castle.region}</strong>
+              </div>
+              <div className="fact-row">
+                <span>Fortified since</span>
+                <strong>
+                  {formatYear(selectedCastleView.castle.foundedYear)}
+                </strong>
+              </div>
+              <div className="fact-row">
+                <span>Defense</span>
+                <strong>{selectedCastleView.castle.defense} / 10</strong>
+              </div>
+              {selectedCastleTerritory ? (
+                <div className="fact-row">
+                  <span>Territory</span>
+                  <strong>{selectedCastleTerritory.name}</strong>
+                </div>
+              ) : null}
+              <div className="panel-divider" />
+              <p className="muted-copy">
+                Sieges are coming in a later phase: attack this stronghold and
+                take the land around it.
+              </p>
             </section>
           ) : selectedTerritory ? (
             <section className="detail-section">
