@@ -1,6 +1,9 @@
-import { circlePolygon } from '@empire/domain';
+import { circlePolygon, economySetMetadata } from '@empire/domain';
 import type { TerritoryGeometry } from '@empire/domain';
-import { createConquestTerritory } from '../../services/worlds-api.js';
+import {
+  appendWorldEvent,
+  createConquestTerritory,
+} from '../../services/worlds-api.js';
 import {
   clipDrawnToLand,
   subtractGeometry,
@@ -60,6 +63,21 @@ export async function loadScenario(
     });
     if (result.empire) empireIds[empire.key] = result.empire.id;
     placed.push(geometry);
+  }
+  // Each empire starts the scenario with its own economy, set by the scenario.
+  for (const empire of scenario.empires) {
+    const empireId = empireIds[empire.key];
+    if (!empireId) continue;
+    await appendWorldEvent(worldId, {
+      type: 'CUSTOM',
+      title: `${empire.name} takes stock of its economy`,
+      description: null,
+      actorEmpireId: null,
+      targetEmpireId: empireId,
+      territoryIds: [],
+      metadata: economySetMetadata(empire.economy),
+      year: scenario.year,
+    });
   }
   return { empireIds };
 }

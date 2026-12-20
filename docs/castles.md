@@ -9,35 +9,25 @@ Medieval strongholds are shown on the map once the player zooms in.
 - **Icons:** drawn on a canvas per owner colour with a light outline, created on demand through MapLibre's `styleimagemissing` event.
 - **Selecting:** clicking a castle opens its details in the side panel (`selectedCastleId` in the simulator store).
 
-## Sieges (Phase 2)
+## Sieges
 
-Select a castle, choose a besieging empire and press **Besiege and capture** (local demo mode).
+Select a castle, choose a besieging empire, size its army (soldiers and cannons) and press **Lay siege** (local demo mode). Cannons exist in every year of the timeline.
 
-- The castle's _control radius_ depends on its tier (`CASTLE_TIER_CONTROL_RADIUS_KM`: citadel 90 km, fortress 65 km, castle 45 km). `siegeRegion()` builds that circle; the client cuts it to real land and always keeps a 3 km patch around the castle itself.
-- The captor's own land is subtracted, and enemy land inside the circle is **conquered**: the defenders' territories get a geometry revision that removes the circle (same mechanism as the border-overlap "Conquer overlapping land" choice).
-- The result is one new territory, `Lands of <castle>`, recorded as a `CONQUEST` event with `metadata.siege = { castleId, castleName }` through `POST /worlds/:id/territories/conquest` (`siege: { castleId }` in the body; the API validates the id against the castle dataset and fills in the name).
-- Castle ownership needs no extra storage: the castle now stands inside the captor's territory.
-- Sieges are now contested (Phase 3, below).
+- The army is raised from the empire's economy (see `docs/war.md`): the cost, the supplies it carries and the **condition** of the troops come from `assessMobilization`, with distance measured from the empire's centroid to the castle.
+- **Turn-based siege** (`packages/domain/src/siege.ts`): each turn is about a week. The besieger chooses **Bombard** (cannons batter the wall, using powder), **Storm the walls** (success depends on the breach, the armies and morale), **Hold & prepare** (rest, resupply powder, restore morale; the garrison patches the wall), **Call reinforcements** or **Withdraw**. Nothing advances until you act, so you can pause and plan; "Let the siege run" hands the weeks to the besieging staff and can be paused again.
+- **Reinforcements:** call extra armies from the besieger or its allies, choosing soldiers and cannons per column. Each column is assessed against its own empire's economy and arrives after a delay that grows with distance (`reinforcementDelay`), adding men, guns, morale and a little supply.
+- **The garrison** (AI by default, or take command of it): hold the walls, repair, sally out, call a relief army, or **raise the white flag**. The besieger can accept (`PEACE`: the castle changes hands, every life is spared) or refuse. Garrison food and besieger supplies run down weekly; famine or an empty larder breaks either side.
+- **Outcomes:** `FALLEN` (stormed), `SURRENDERED` (the garrison breaks), `PEACE` (white flag accepted) or `HELD` (besieger withdraws or collapses). "Overrule fate" decrees the castle falls or holds (`scripted`).
+- **Recording:** a taken castle goes through the territory API as a `CONQUEST` with `metadata.siege` (castle, outcome, soldiers, cannons, weeks, reinforcements, seed) and `metadata.economyDeltas`. A failed siege is a `CUSTOM` event. In both cases the campaign's gold, rations, dead and lost guns are deducted from each empire's economy, and the holder loses its garrison's dead.
+- **Captured land:** the captor takes the castle plus the land within `CASTLE_TIER_CONTROL_RADIUS_KM` (citadel 90 km, fortress 65 km, castle 45 km) cut to real land; enemy land in that circle is conquered. `normalizeGeometry` keeps polygon holes intact.
+- **Scene** (`apps/web/src/features/siege/`): a layered SVG/CSS scene with a sky that moves from dawn to night, mountains, forest, a detailed castle (towers, keep, gatehouse, defenders on the wall, cracks, breach, fires, smoke), the camp with tents, campfires, powder barrels and guns, arcing cannonballs with smoke, debris and dust, storming ladders, sorties, scaffolds, marching columns and the white flag. `prefers-reduced-motion` shortens the animations.
 
-Also fixed on the way: `normalizeGeometry` in `land-clip.ts` un-kinked polygons with holes, turning holes into separate islands. Territories carved out of the interior of another empire kept the whole area.
+## Scenarios and the 1500 AD timeline
 
-## Contested sieges and the siege scene (Phase 3)
+- The default demo world runs **1000-1500 AD**.
+- **Scenarios** (`apps/web/src/features/scenarios/`): a scenario is a set of empires (each with an economy) and rough territory outlines for one year. `loadScenario()` cuts each outline to real land and around the earlier ones, records it through the normal conquest endpoint, then sets each empire's economy. The "Scenarios" card appears while the world is empty.
+- **The Fall of Constantinople, 1453** starts the Ottomans (rich, 60 cannons) against the Byzantines (poor, 14 cannons); loading it selects Constantinople with an Ottoman 80k army and 30 cannons suggested.
 
-"Lay siege" now plays an animated scene before anything is recorded.
+## Fresh start
 
-- **Setup:** pick an army size (`ARMY_SIZES`: raiding party 3, field army 5, grand army 8, imperial host 12 power) and 1-6 siege engines. The engine type follows the year (`siegeEngineForYear`): battering rams before 1100, trebuchets 1100-1399, cannons from 1400, with power 1 / 1.5 / 2.2 each.
-- **Resolution** (`packages/domain/src/siege.ts`, `resolveSiege`): up to 6 rounds. Each round the besiegers deal wall damage `power * 2.4 * random(0.7-1.3) / (defense / 5)`; the garrison may sally out and repair part of the wall (more likely for high-defense castles) and loses morale as the siege drags on. The castle **falls** when the wall reaches 0, **surrenders** when morale drops to 20 or below, and otherwise **holds**. The result is deterministic for a given seed, so a siege can be replayed; the seed is stored with the event.
-- **Odds:** the side panel shows an estimate from 200 simulated sieges (`estimateSiegeOdds`).
-- **Historical decree:** the outcome selector can force the castle to fall (`scripted: true` is recorded), for recreating known history such as 1453.
-- **Scene** (`apps/web/src/features/siege/siege-scene.tsx` + `.siege-*` rules in `styles.css`): SVG castle with cracks and a breach, CSS-animated projectiles, smoke, impacts, arrows and wall shake, wall-integrity and morale bars, narration, and a result banner. Esc or "Skip to result" jumps to the end; `prefers-reduced-motion` shortens everything.
-- **Recording:** a fallen or surrendered castle goes through the Phase 2 capture path with `siege.outcome`, `armySize`, `engines`, `seed` and `scripted` in the event metadata. A failed siege is recorded as a `CUSTOM` event "X fails to take Y" (`metadata.siege.outcome = 'HELD'`), using the new optional `year` field on `POST /worlds/:id/events` so it lands in the year being edited.
-
-The outcome is computed in the browser and the server validates the shape of what it is told, not the odds. This is fine for a sandbox; a competitive mode would resolve sieges server-side.
-
-## Scenarios and the 1500 AD timeline (Phase 4)
-
-- The default demo world now runs **1000-1500 AD** (`apps/api/src/worlds/local-demo-world.ts`, and the PostGIS seed), so the cannon era (from 1400) is reachable.
-- **Scenarios** (`apps/web/src/features/scenarios/`): a scenario is a set of empires and rough territory outlines for one year. `loadScenario()` cuts each outline to real land and around the earlier ones, then records it through the normal `POST /worlds/:id/territories/conquest` endpoint, so scenarios need no special server support. The "Scenarios" card appears in the side panel while the world is empty (local demo).
-- **The Fall of Constantinople, 1453** is the first scenario: Byzantine Empire (the city and the Despotate of the Morea) against the Ottoman Empire. Loading it jumps to 1453, selects Constantinople and pre-fills an Ottoman imperial host with six cannons; you play the siege yourself.
-- Founding events of scenario empires are placed in the scenario's year (a simplification: the empires did not literally begin in 1453).
-- Captured land is now cut with the plain siege circle instead of its land-clipped version, so no coastal slivers of the old owner's territory survive inside the captured zone. The Constantinople castle entry is named just "Constantinople".
+Local demo worlds start blank on every page load: the web app calls `POST /worlds/:id/reset`, which removes every empire, territory and event. Set `VITE_FRESH_START=false` to keep data across refreshes (it is still cleared when the API restarts).

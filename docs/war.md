@@ -18,7 +18,7 @@ It is event-sourced like everything else: select an empire and press "Set econom
 
 ## War room and field battle
 
-Open the war room from the overview or an empire panel: choose attackers and defenders (each a lead plus allies), size each army, its cavalry/archer mix and its cannons, and watch the army condition react. Distances use the empires' centroids; the battle is fought on the defender's soil.
+Cannons are part of every war, in every year. Open the war room from the overview or an empire panel: choose attackers and defenders (each a lead plus allies), size each army, its cavalry/archer mix and its cannons, and watch the army condition react. Distances use the empires' centroids; the battle is fought on the defender's soil.
 
 The battle (`packages/domain/src/battle.ts`, `apps/web/src/features/war/`) is a real-time top-down scene:
 
@@ -28,3 +28,7 @@ The battle (`packages/domain/src/battle.ts`, `apps/web/src/features/war/`) is a 
 - "Record the battle" writes a `CUSTOM` event with `metadata.battle` (winner, reason, per-empire dead, fled and cannons lost) and `metadata.economyDeltas`, so wars drain treasuries, granaries, manpower and arsenals.
 
 Balance is covered by tests: equal armies are roughly fair, bigger armies, better condition and cannons win, and a coalition fights like one army of the same total size.
+
+## Kings
+
+Each empire in a battle can bring its **king** (a checkbox in the war room; on by default) with a royal guard of 1,200 elite men, shown with a crown and the empire's standard. Soldiers fight harder in sight of their king. If a lead king is **slain** the battle ends (`KING_SLAIN`) and his host dissolves in panic; an allied king's death shakes his own army. Kings stay behind the line unless you order otherwise: **The king leads the attack**, **holds back** or **withdraws**. You choose which blocks stand with him: select blocks, then **Guard the king** (stay beside him and defend him) or **Escort the king into battle** (ride with him wherever he attacks). Right-click your own king with blocks selected to guard him (Shift-right-click to escort). The AI pulls its king back and rallies guards when the enemy nears.

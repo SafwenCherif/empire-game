@@ -45,6 +45,7 @@ interface Plan {
   cannons: number;
   cavalry: number;
   archers: number;
+  king: boolean;
 }
 
 const MAX_SOLDIERS = 200;
@@ -55,6 +56,7 @@ function defaultPlan(economy: EmpireEconomyState): Plan {
     cannons: Math.min(Math.floor(economy.cannons), 10),
     cavalry: 15,
     archers: 15,
+    king: true,
   };
 }
 
@@ -149,6 +151,7 @@ export function WarRoom({
         name: entry.name,
         color: entry.color,
         soldiers: entry.mobilization.soldiers,
+        king: plan.king,
         cavalryShare: plan.cavalry / 100,
         archerShare: plan.archers / 100,
         cannons: Math.min(
@@ -357,6 +360,18 @@ export function WarRoom({
                       })
                     }
                   />
+                </label>
+                <label className="war-allies war-king">
+                  <input
+                    type="checkbox"
+                    checked={plan.king}
+                    onChange={(event) =>
+                      setPlan(entry.empireId, {
+                        king: event.currentTarget.checked,
+                      })
+                    }
+                  />
+                  The king rides to war with a royal guard
                 </label>
                 <div className="war-assess">
                   <div className="war-condition">

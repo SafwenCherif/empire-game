@@ -50,6 +50,55 @@ export function createLayers(seed: number): BattleLayers {
       next() > 0.5 ? 'rgba(120,150,70,0.35)' : 'rgba(25,40,15,0.35)';
     ctx.fillRect(next() * FIELD_WIDTH, next() * FIELD_HEIGHT, 2, 4);
   }
+  // A gentle hill, scattered rocks and tree lines along the field edges.
+  const hill = ctx.createRadialGradient(
+    FIELD_WIDTH / 2,
+    FIELD_HEIGHT / 2,
+    20,
+    FIELD_WIDTH / 2,
+    FIELD_HEIGHT / 2,
+    260,
+  );
+  hill.addColorStop(0, 'rgba(160,190,100,0.16)');
+  hill.addColorStop(1, 'rgba(160,190,100,0)');
+  ctx.fillStyle = hill;
+  ctx.beginPath();
+  ctx.ellipse(FIELD_WIDTH / 2, FIELD_HEIGHT / 2, 360, 220, 0, 0, Math.PI * 2);
+  ctx.fill();
+  for (let i = 0; i < 34; i += 1) {
+    const top = next() > 0.5;
+    const x = next() * FIELD_WIDTH;
+    const y = top ? 4 + next() * 34 : FIELD_HEIGHT - 4 - next() * 34;
+    const size = 9 + next() * 9;
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.beginPath();
+    ctx.ellipse(x + 4, y + size * 0.7, size, size * 0.45, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = next() > 0.5 ? '#2a4a22' : '#31552a';
+    ctx.beginPath();
+    ctx.arc(x, y, size, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(150,190,100,0.35)';
+    ctx.beginPath();
+    ctx.arc(x - size * 0.3, y - size * 0.3, size * 0.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (let i = 0; i < 16; i += 1) {
+    const x = 60 + next() * (FIELD_WIDTH - 120);
+    const y = 80 + next() * (FIELD_HEIGHT - 160);
+    ctx.fillStyle = 'rgba(120,120,118,0.55)';
+    ctx.beginPath();
+    ctx.ellipse(
+      x,
+      y,
+      4 + next() * 5,
+      3 + next() * 3,
+      next() * 3,
+      0,
+      Math.PI * 2,
+    );
+    ctx.fill();
+  }
   // Deployment lines.
   ctx.strokeStyle = 'rgba(255,255,255,0.07)';
   ctx.setLineDash([10, 14]);
@@ -94,6 +143,35 @@ function stampBodies(layers: BattleLayers, state: BattleState): void {
   }
 }
 
+function jitter(id: number, index: number): number {
+  const x = Math.sin(id * 12.9898 + index * 78.233) * 43758.5453;
+  return x - Math.floor(x);
+}
+
+function drawCrown(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = '#f2c84b';
+  ctx.strokeStyle = '#6a4a08';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(-9, 5);
+  ctx.lineTo(-10, -5);
+  ctx.lineTo(-4.5, 0);
+  ctx.lineTo(0, -8);
+  ctx.lineTo(4.5, 0);
+  ctx.lineTo(10, -5);
+  ctx.lineTo(9, 5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#d94343';
+  ctx.beginPath();
+  ctx.arc(0, 1, 1.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawUnit(
   ctx: CanvasRenderingContext2D,
   state: BattleState,
@@ -105,6 +183,7 @@ function drawUnit(
   const frontage = radius * 1.95;
   const depth = unit.type === 'CAVALRY' ? radius * 0.8 : radius * 1.0;
   const routing = unit.state === 'ROUTING';
+  const living = Math.max(0.12, Math.min(1, unit.count / unit.maxCount));
 
   ctx.save();
   ctx.translate(unit.x, unit.y);
@@ -134,35 +213,89 @@ function drawUnit(
     ctx.lineWidth = 2;
     ctx.strokeRect(-radius, -radius, radius * 2, radius * 2);
   } else {
-    ctx.fillStyle = shade(color, unit.type === 'ARCHERS' ? 0.95 : 0.8);
-    ctx.fillRect(-depth / 2, -frontage / 2, depth, frontage);
-    ctx.strokeStyle = shade(color, 0.45);
-    ctx.lineWidth = 1.5;
+    // A soft plate under the formation, then the men themselves.
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.fillRect(-depth / 2 - 2, -frontage / 2 - 2, depth + 4, frontage + 4);
+    ctx.strokeStyle = shade(color, 0.5);
+    ctx.lineWidth = 1.4;
     ctx.strokeRect(-depth / 2, -frontage / 2, depth, frontage);
 
-    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-    ctx.fillStyle = 'rgba(255,255,255,0.3)';
-    ctx.lineWidth = 1;
-    if (unit.type === 'INFANTRY') {
-      for (let row = -frontage / 2 + 5; row < frontage / 2; row += 6) {
-        ctx.beginPath();
-        ctx.moveTo(-depth / 2 + 2, row);
-        ctx.lineTo(depth / 2 - 2, row);
-        ctx.stroke();
-      }
-    } else if (unit.type === 'CAVALRY') {
-      for (let row = -frontage / 2; row < frontage / 2; row += 9) {
-        ctx.beginPath();
-        ctx.moveTo(-depth / 2, row);
-        ctx.lineTo(depth / 2, row + 7);
-        ctx.stroke();
-      }
-    } else {
-      for (let row = -frontage / 2 + 4; row < frontage / 2; row += 7) {
-        for (let col = -depth / 2 + 4; col < depth / 2; col += 7) {
-          ctx.fillRect(col, row, 2, 2);
+    const step = unit.type === 'CAVALRY' ? 9 : 6;
+    const cols = Math.max(1, Math.floor(depth / step));
+    const rows = Math.max(2, Math.floor(frontage / step));
+    let index = 0;
+    for (let row = 0; row < rows; row += 1) {
+      for (let col = 0; col < cols; col += 1) {
+        index += 1;
+        // Casualties thin the ranks from the back.
+        if (jitter(unit.id, index) > living + 0.15 && living < 1) continue;
+        const x =
+          -depth / 2 +
+          step / 2 +
+          col * step +
+          (jitter(unit.id, index) - 0.5) * 1.6;
+        const y =
+          -frontage / 2 +
+          step / 2 +
+          row * step +
+          (jitter(unit.id, index + 99) - 0.5) * 1.6;
+        if (unit.type === 'CAVALRY') {
+          ctx.fillStyle = shade(color, 0.55);
+          ctx.beginPath();
+          ctx.ellipse(x, y, 5.4, 2.8, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = shade(color, 1.15);
+          ctx.beginPath();
+          ctx.arc(x + 0.5, y, 1.9, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(235,235,235,0.75)';
+          ctx.lineWidth = 0.8;
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(x + 8, y);
+          ctx.stroke();
+        } else if (unit.type === 'ARCHERS') {
+          ctx.fillStyle = shade(color, 1.1);
+          ctx.beginPath();
+          ctx.arc(x, y, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(230,215,170,0.8)';
+          ctx.lineWidth = 0.8;
+          ctx.beginPath();
+          ctx.arc(x + 2, y, 2.6, -1.1, 1.1);
+          ctx.stroke();
+        } else if (unit.type === 'KING') {
+          ctx.fillStyle = '#f2c84b';
+          ctx.beginPath();
+          ctx.arc(x, y, 1.9, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = shade(color, 0.9);
+          ctx.fillRect(x - 1.6, y + 1.4, 3.2, 2.4);
+        } else {
+          ctx.fillStyle = shade(color, 0.85);
+          ctx.fillRect(x - 1.8, y - 2.2, 3.6, 4.4);
+          ctx.fillStyle = 'rgba(230,230,235,0.9)';
+          ctx.beginPath();
+          ctx.arc(x + 0.4, y, 1.4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(235,235,235,0.55)';
+          ctx.lineWidth = 0.7;
+          ctx.beginPath();
+          ctx.moveTo(x + 1, y);
+          ctx.lineTo(x + 5, y);
+          ctx.stroke();
         }
       }
+    }
+    if (unit.type === 'KING') {
+      ctx.strokeStyle = '#f2c84b';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(
+        -depth / 2 - 3,
+        -frontage / 2 - 3,
+        depth + 6,
+        frontage + 6,
+      );
     }
   }
 
@@ -175,6 +308,32 @@ function drawUnit(
   ctx.closePath();
   ctx.fill();
   ctx.restore();
+
+  if (unit.type === 'KING') {
+    // Royal standard: a pole with the empire's banner, and a crown above.
+    const sway = Math.sin(state.time * 3 + unit.id) * 3;
+    ctx.save();
+    ctx.globalAlpha = routing ? 0.5 : 1;
+    ctx.strokeStyle = '#e9dcae';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(unit.x, unit.y);
+    ctx.lineTo(unit.x, unit.y - radius - 38);
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath();
+    ctx.moveTo(unit.x, unit.y - radius - 38);
+    ctx.lineTo(unit.x + 22, unit.y - radius - 34 + sway);
+    ctx.lineTo(unit.x + 17, unit.y - radius - 29);
+    ctx.lineTo(unit.x + 22, unit.y - radius - 24 - sway);
+    ctx.lineTo(unit.x, unit.y - radius - 26);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+    drawCrown(ctx, unit.x, unit.y - radius - 46);
+  }
 
   // Selection, hover and focus rings.
   const ring = (stroke: string, grow: number, dash: number[]): void => {
@@ -284,7 +443,13 @@ export function drawBattle(
 
   const live = state.units.filter((unit) => unit.state !== 'GONE');
   // Cannons and archers first so blocks of men sit on top of them.
-  const order = { CANNON: 0, ARCHERS: 1, INFANTRY: 2, CAVALRY: 3 } as const;
+  const order = {
+    CANNON: 0,
+    ARCHERS: 1,
+    INFANTRY: 2,
+    CAVALRY: 3,
+    KING: 4,
+  } as const;
   live.sort((a, b) => order[a.type] - order[b.type]);
   for (const unit of live) drawUnit(ctx, state, unit, view);
   drawFx(ctx, state);

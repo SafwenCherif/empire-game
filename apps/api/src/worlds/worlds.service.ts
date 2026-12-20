@@ -176,6 +176,13 @@ export class WorldsService {
     }
   }
 
+  async resetWorld(worldId: string) {
+    if (this.localDemo?.isEnabled()) return this.localDemo.reset(worldId);
+    throw new ForbiddenException(
+      'Worlds can only be reset in local demo mode.',
+    );
+  }
+
   async createEvent(
     worldId: string,
     userId: string | null,

@@ -197,7 +197,7 @@ describe('parseCreateConquestTerritoryRequest', () => {
     ).toThrow(BadRequestException);
   });
 
-  it('validates siege outcome, army size and engine count', () => {
+  it('validates siege outcome and sizes', () => {
     const base = { castleId: 'bran-castle' };
     expect(() =>
       parseCreateConquestTerritoryRequest({
@@ -208,13 +208,13 @@ describe('parseCreateConquestTerritoryRequest', () => {
     expect(() =>
       parseCreateConquestTerritoryRequest({
         ...validRequest,
-        siege: { ...base, armySize: 'HUGE' },
+        siege: { ...base, soldiers: -5 },
       }),
     ).toThrow(BadRequestException);
     expect(() =>
       parseCreateConquestTerritoryRequest({
         ...validRequest,
-        siege: { ...base, engines: 99 },
+        siege: { ...base, cannons: 999999 },
       }),
     ).toThrow(BadRequestException);
     expect(
@@ -222,19 +222,38 @@ describe('parseCreateConquestTerritoryRequest', () => {
         ...validRequest,
         siege: {
           ...base,
-          outcome: 'SURRENDERED',
-          armySize: 'GRAND_ARMY',
-          engines: 4,
+          outcome: 'PEACE',
+          soldiers: 60,
+          cannons: 12,
+          weeks: 5,
+          reinforcements: 1,
           seed: 'abc',
           scripted: true,
         },
       }).siege,
     ).toMatchObject({
-      outcome: 'SURRENDERED',
-      armySize: 'GRAND_ARMY',
-      engines: 4,
+      outcome: 'PEACE',
+      soldiers: 60,
+      cannons: 12,
+      weeks: 5,
+      reinforcements: 1,
       seed: 'abc',
       scripted: true,
     });
+  });
+
+  it('accepts economy deltas and rejects bad ones', () => {
+    expect(
+      parseCreateConquestTerritoryRequest({
+        ...validRequest,
+        economyDeltas: { a: { treasury: -500, manpower: -3 } },
+      }).economyDeltas,
+    ).toEqual({ a: { treasury: -500, manpower: -3 } });
+    expect(() =>
+      parseCreateConquestTerritoryRequest({
+        ...validRequest,
+        economyDeltas: { a: { treasury: 'lots' } },
+      }),
+    ).toThrow(BadRequestException);
   });
 });

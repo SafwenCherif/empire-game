@@ -6,7 +6,13 @@
  * orders.
  */
 
-export const UNIT_TYPES = ['INFANTRY', 'CAVALRY', 'ARCHERS', 'CANNON'] as const;
+export const UNIT_TYPES = [
+  'INFANTRY',
+  'CAVALRY',
+  'ARCHERS',
+  'CANNON',
+  'KING',
+] as const;
 export type UnitType = (typeof UNIT_TYPES)[number];
 export type SideId = 'A' | 'B';
 export type Stance = 'ADVANCE' | 'HOLD' | 'RETREAT';
@@ -33,6 +39,8 @@ export interface ForceSpec {
   cannons: number;
   /** 0-100, from the empire's mobilization assessment. */
   condition: number;
+  /** Whether the empire's king rides to war (default true). */
+  king?: boolean;
 }
 
 export interface BattleSetup {
@@ -41,7 +49,16 @@ export interface BattleSetup {
   seed: string;
 }
 
-export type OrderKind = 'NONE' | 'HOLD' | 'MOVE' | 'ATTACK' | 'FLANK';
+export type OrderKind =
+  | 'NONE'
+  | 'HOLD'
+  | 'MOVE'
+  | 'ATTACK'
+  | 'FLANK'
+  /** Stay close to a king (targetId) and defend him. */
+  | 'GUARD'
+  /** Ride with a king (targetId) wherever he attacks. */
+  | 'ESCORT';
 
 export interface UnitOrder {
   kind: OrderKind;
@@ -93,7 +110,13 @@ export interface BattleFx {
 
 export interface BattleResult {
   winner: SideId | 'DRAW';
-  reason: 'ROUT' | 'WITHDRAWAL' | 'ANNIHILATION' | 'EXHAUSTION' | 'DECREE';
+  reason:
+    | 'ROUT'
+    | 'WITHDRAWAL'
+    | 'ANNIHILATION'
+    | 'EXHAUSTION'
+    | 'DECREE'
+    | 'KING_SLAIN';
   time: number;
 }
 
@@ -144,6 +167,7 @@ const SPEED: Record<UnitType, number> = {
   CAVALRY: 21,
   ARCHERS: 9,
   CANNON: 3.5,
+  KING: 11,
 };
 
 const TURN_RATE: Record<UnitType, number> = {
@@ -151,6 +175,7 @@ const TURN_RATE: Record<UnitType, number> = {
   CAVALRY: 2.2,
   ARCHERS: 1.3,
   CANNON: 0.5,
+  KING: 1.4,
 };
 
 const MELEE_POWER: Record<UnitType, number> = {
@@ -158,6 +183,7 @@ const MELEE_POWER: Record<UnitType, number> = {
   CAVALRY: 1.45,
   ARCHERS: 0.35,
   CANNON: 0.15,
+  KING: 2,
 };
 
 const conditionFactor = (condition: number): number =>
@@ -315,6 +341,17 @@ function spawnSide(
     yEnd - 8,
   );
   place('CANNON', rows.cannons!, frontX + dir * 55, centreFrom, centreTo);
+  // Each empire's king rides behind its lines with a royal guard; other
+  // blocks can be told to guard or escort him.
+  forces.forEach((force, forceIndex) => {
+    if (force.king === false) return;
+    const kx = frontX - dir * 190;
+    const ky = yStart + (span * (forceIndex + 0.5)) / forces.length;
+    add('KING', { forceIndex, count: 1200 }, kx, ky);
+    const king = state.units[state.units.length - 1]!;
+    king.baseMorale = Math.min(100, king.baseMorale + 10);
+    king.morale = king.baseMorale;
+  });
 }
 
 export function createBattle(setup: BattleSetup): BattleState {
@@ -364,7 +401,13 @@ export function setStance(
 ): void {
   state.stance[side] = stance;
   for (const unit of state.units) {
-    if (unit.side === side) unit.order = { kind: 'NONE' };
+    if (
+      unit.side === side &&
+      unit.order.kind !== 'GUARD' &&
+      unit.order.kind !== 'ESCORT'
+    ) {
+      unit.order = { kind: 'NONE' };
+    }
   }
 }
 
@@ -626,7 +669,25 @@ function chooseCannonTarget(
 }
 
 function effectiveOrder(state: BattleState, unit: BattleUnit): UnitOrder {
-  if (unit.order.kind !== 'NONE') return unit.order;
+  const given = unit.order;
+  if (given.kind === 'GUARD' || given.kind === 'ESCORT') {
+    const alive = state.units.some(
+      (other) => other.id === given.targetId && other.state === 'ACTIVE',
+    );
+    if (alive) return given;
+  } else if (given.kind !== 'NONE') {
+    return given;
+  }
+  if (unit.type === 'KING') {
+    // Kings stay behind the lines unless told otherwise (or the army fails).
+    return state.stance[unit.side] === 'RETREAT'
+      ? {
+          kind: 'MOVE',
+          x: unit.side === 'A' ? -80 : FIELD_WIDTH + 80,
+          y: unit.y,
+        }
+      : { kind: 'HOLD' };
+  }
   const stance = state.stance[unit.side];
   if (stance === 'HOLD') return { kind: 'HOLD' };
   if (stance === 'RETREAT') {
@@ -676,6 +737,41 @@ function stepUnit(
 
   let moveTo: { x: number; y: number } | null = null;
   let moving = false;
+
+  if (
+    (order.kind === 'GUARD' || order.kind === 'ESCORT') &&
+    order.targetId !== undefined
+  ) {
+    const king = state.units.find(
+      (other) => other.id === order.targetId && other.state === 'ACTIVE',
+    );
+    if (king) {
+      const dir = unit.side === 'A' ? 1 : -1;
+      const reach = order.kind === 'GUARD' ? 230 : 320;
+      const threat = nearest(
+        king,
+        enemies.filter((enemy) => distance(king, enemy) < reach),
+      );
+      if (threat && unit.type !== 'CANNON' && unit.type !== 'ARCHERS') {
+        target = threat;
+        moveTo = { x: threat.x, y: threat.y };
+      } else {
+        const angle = (unit.id * 2.399) % (Math.PI * 2);
+        const ring = 55 + (unit.id % 3) * 24;
+        const slot =
+          order.kind === 'GUARD'
+            ? {
+                x: king.x + Math.cos(angle) * ring,
+                y: king.y + Math.sin(angle) * ring,
+              }
+            : {
+                x: king.x + dir * (70 + ring / 2),
+                y: king.y + Math.sin(angle) * ring,
+              };
+        moveTo = distance(unit, slot) < 14 ? null : slot;
+      }
+    }
+  }
 
   if (order.kind === 'MOVE' && order.x !== undefined && order.y !== undefined) {
     moveTo = { x: order.x, y: order.y };
@@ -802,6 +898,41 @@ function separate(state: BattleState): void {
   }
 }
 
+function kingFalls(
+  state: BattleState,
+  king: BattleUnit,
+  cause: 'SLAIN' | 'FLED',
+): void {
+  const name = state.forces[king.side][king.forceIndex]?.name ?? 'The';
+  const lead = king.forceIndex === 0;
+  pushLog(
+    state,
+    cause === 'SLAIN'
+      ? `The king of ${name} has fallen!`
+      : `The king of ${name} flees the field!`,
+  );
+  for (const other of state.units) {
+    if (other.state !== 'ACTIVE' || other.id === king.id) continue;
+    if (other.side === king.side && other.forceIndex === king.forceIndex) {
+      other.morale -= cause === 'SLAIN' ? 32 : 22;
+    } else if (other.side !== king.side) {
+      other.morale = Math.min(100, other.morale + 8);
+    }
+  }
+  if (lead && cause === 'SLAIN' && !state.result) {
+    for (const other of state.units) {
+      if (other.side === king.side && other.state === 'ACTIVE') {
+        other.state = 'ROUTING';
+      }
+    }
+    state.result = {
+      winner: king.side === 'A' ? 'B' : 'A',
+      reason: 'KING_SLAIN',
+      time: state.time,
+    };
+  }
+}
+
 function updateMorale(state: BattleState, dt: number): void {
   for (const unit of state.units) {
     if (unit.state !== 'ACTIVE') continue;
@@ -810,6 +941,20 @@ function updateMorale(state: BattleState, dt: number): void {
       state.time - unit.lastHit > 4 &&
       !enemies.some((enemy) => distance(unit, enemy) < 140);
     if (safe) unit.morale = Math.min(unit.baseMorale, unit.morale + 1.2 * dt);
+    // Soldiers fight harder in sight of their king.
+    if (
+      unit.type !== 'KING' &&
+      state.units.some(
+        (king) =>
+          king.type === 'KING' &&
+          king.state === 'ACTIVE' &&
+          king.side === unit.side &&
+          king.forceIndex === unit.forceIndex &&
+          distance(king, unit) < 220,
+      )
+    ) {
+      unit.morale = Math.min(unit.baseMorale + 5, unit.morale + 0.7 * dt);
+    }
     unit.morale = clamp(unit.morale, 0, 100);
 
     const dead =
@@ -821,11 +966,16 @@ function updateMorale(state: BattleState, dt: number): void {
       unit.goneReason = 'DEAD';
       unit.killed += unit.count;
       unit.count = 0;
+      if (unit.type === 'KING') kingFalls(state, unit, 'SLAIN');
       continue;
     }
-    if (unit.morale <= ROUT_MORALE) {
+    if (unit.morale <= (unit.type === 'KING' ? 9 : ROUT_MORALE)) {
       unit.state = 'ROUTING';
       unit.order = { kind: 'NONE' };
+      if (unit.type === 'KING') {
+        kingFalls(state, unit, 'FLED');
+        continue;
+      }
       for (const other of state.units) {
         if (other.state !== 'ACTIVE' || other.id === unit.id) continue;
         if (distance(unit, other) > 230) continue;
@@ -964,13 +1114,54 @@ function aiThink(state: BattleState, side: SideId): void {
   if (state.stance[side] !== stance) {
     state.stance[side] = stance;
     for (const unit of own) {
-      if (unit.type !== 'CAVALRY') unit.order = { kind: 'NONE' };
+      if (
+        unit.type !== 'CAVALRY' &&
+        unit.order.kind !== 'GUARD' &&
+        unit.order.kind !== 'ESCORT'
+      ) {
+        unit.order = { kind: 'NONE' };
+      }
     }
     if (stance === 'ADVANCE')
       pushLog(
         state,
         `The ${side === 'A' ? 'attackers' : 'defenders'} advance.`,
       );
+  }
+
+  // Protect the king: pull him back and rally guards when the enemy nears.
+  for (const king of own.filter((unit) => unit.type === 'KING')) {
+    const danger = enemies.some((enemy) => distance(king, enemy) < 300);
+    if (danger) {
+      king.order = {
+        kind: 'MOVE',
+        x: side === 'A' ? 25 : FIELD_WIDTH - 25,
+        y: king.y,
+      };
+      const guards = own.filter(
+        (unit) =>
+          unit.forceIndex === king.forceIndex &&
+          unit.type === 'INFANTRY' &&
+          unit.order.kind === 'GUARD' &&
+          unit.order.targetId === king.id,
+      ).length;
+      if (guards < 3) {
+        own
+          .filter(
+            (unit) =>
+              unit.forceIndex === king.forceIndex &&
+              unit.type === 'INFANTRY' &&
+              unit.order.kind === 'NONE',
+          )
+          .sort((a, b) => distance(a, king) - distance(b, king))
+          .slice(0, 3 - guards)
+          .forEach((unit) => {
+            unit.order = { kind: 'GUARD', targetId: king.id };
+          });
+      }
+    } else if (king.order.kind === 'MOVE') {
+      king.order = { kind: 'NONE' };
+    }
   }
 
   // Cavalry hunts guns and archers, sweeping round the flank when it can.
@@ -1054,6 +1245,8 @@ export interface ForceOutcome {
   aliveMen: number;
   startCannons: number;
   lostCannons: number;
+  /** What became of the empire's king. */
+  kingFate: 'ALIVE' | 'SLAIN' | 'FLED' | 'ABSENT';
 }
 
 export function forceOutcomes(state: BattleState): ForceOutcome[] {
@@ -1086,6 +1279,14 @@ export function forceOutcomes(state: BattleState): ForceOutcome[] {
           .filter((unit) => unit.state === 'ACTIVE')
           .reduce((sum, unit) => sum + unit.count, 0),
       );
+      const king = units.find((unit) => unit.type === 'KING');
+      const kingFate: ForceOutcome['kingFate'] = !king
+        ? 'ABSENT'
+        : king.goneReason === 'DEAD'
+          ? 'SLAIN'
+          : king.state === 'ACTIVE'
+            ? 'ALIVE'
+            : 'FLED';
       outcomes.push({
         side,
         forceIndex,
@@ -1097,6 +1298,7 @@ export function forceOutcomes(state: BattleState): ForceOutcome[] {
         aliveMen,
         startCannons,
         lostCannons: Math.max(0, startCannons - keptCannons),
+        kingFate,
       });
     });
   }
@@ -1112,6 +1314,8 @@ export function sideSummary(
   routedMen: number;
   cannons: number;
   averageMorale: number;
+  kingsAlive: number;
+  kingsTotal: number;
 } {
   const units = state.units.filter((unit) => unit.side === side);
   const active = units.filter((unit) => unit.state === 'ACTIVE');
@@ -1131,6 +1335,8 @@ export function sideSummary(
         .filter((unit) => unit.type === 'CANNON')
         .reduce((sum, unit) => sum + unit.count, 0),
     ),
+    kingsTotal: units.filter((unit) => unit.type === 'KING').length,
+    kingsAlive: active.filter((unit) => unit.type === 'KING').length,
     averageMorale: Math.round(
       active.reduce((sum, unit) => sum + unit.morale * unit.count, 0) /
         weighted,

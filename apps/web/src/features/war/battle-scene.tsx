@@ -37,6 +37,7 @@ const TYPE_LABELS: Record<UnitType, string> = {
   CAVALRY: 'Cavalry',
   ARCHERS: 'Archers',
   CANNON: 'Cannons',
+  KING: 'King',
 };
 const REASONS = {
   ROUT: 'The beaten army broke and fled the field.',
@@ -44,6 +45,7 @@ const REASONS = {
   ANNIHILATION: 'The beaten army was cut to pieces.',
   EXHAUSTION: 'Night fell with neither army able to finish the other.',
   DECREE: 'The outcome was decreed by the sovereign.',
+  KING_SLAIN: 'The king was slain and his host dissolved in panic.',
 } as const;
 
 function thousands(value: number): string {
@@ -194,7 +196,23 @@ export default function BattleScene({
     const { x, y } = toField(event);
     const hit = unitAt(state, x, y, 8);
     const ids = selectedUnits.map((unit) => unit.id);
-    if (hit && hit.side !== selectedUnits[0]!.side && hit.state === 'ACTIVE') {
+    if (
+      hit &&
+      hit.type === 'KING' &&
+      hit.side === selectedUnits[0]!.side &&
+      hit.state === 'ACTIVE'
+    ) {
+      // Right-click your own king: guard him (Shift: ride out with him).
+      orderUnits(
+        state,
+        ids.filter((id) => id !== hit.id),
+        { kind: event.shiftKey ? 'ESCORT' : 'GUARD', targetId: hit.id },
+      );
+    } else if (
+      hit &&
+      hit.side !== selectedUnits[0]!.side &&
+      hit.state === 'ACTIVE'
+    ) {
       orderUnits(state, ids, { kind: 'ATTACK', targetId: hit.id });
       setFocusId(hit.id);
     } else {
@@ -223,6 +241,23 @@ export default function BattleScene({
     );
   };
 
+  const kingFor = (side: SideId) => {
+    const kings = state.units.filter(
+      (unit) =>
+        unit.side === side && unit.type === 'KING' && unit.state === 'ACTIVE',
+    );
+    const first = selectedUnits[0];
+    return (
+      (first
+        ? kings.find((king) => king.forceIndex === first.forceIndex)
+        : undefined) ?? kings[0]
+    );
+  };
+  const kingsOf = (side: SideId) =>
+    state.units.filter(
+      (unit) =>
+        unit.side === side && unit.type === 'KING' && unit.state === 'ACTIVE',
+    );
   const focusUnit =
     focusId !== null
       ? state.units.find((unit) => unit.id === focusId)
@@ -265,6 +300,10 @@ export default function BattleScene({
           </span>
           <span>{thousands(summary.routedMen)} fleeing</span>
           <span>{summary.cannons} cannons</span>
+          <span>
+            {'\u265A'} {summary.kingsAlive}/{summary.kingsTotal} king
+            {summary.kingsTotal === 1 ? '' : 's'}
+          </span>
           <span>morale {summary.averageMorale}</span>
         </div>
       </div>
@@ -337,6 +376,7 @@ export default function BattleScene({
                     <th>Dead</th>
                     <th>Fled</th>
                     <th>Cannons lost</th>
+                    <th>King</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -349,6 +389,7 @@ export default function BattleScene({
                       <td>
                         {outcome.lostCannons} / {outcome.startCannons}
                       </td>
+                      <td>{outcome.kingFate.toLowerCase()}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -529,6 +570,97 @@ export default function BattleScene({
                 }
               >
                 Guns focus on target
+              </button>
+            </div>
+          ) : null}
+
+          {controlledSide && kingsOf(controlledSide).length > 0 ? (
+            <div className="battle-row">
+              <strong className="battle-orders-title">THE KING</strong>
+              <button
+                className="button-secondary"
+                onClick={() => selectType(controlledSide, 'KING')}
+              >
+                Select the king
+              </button>
+              <button
+                className="button-secondary"
+                disabled={
+                  selectedUnits.length === 0 || !kingFor(controlledSide)
+                }
+                onClick={() => {
+                  const king = kingFor(controlledSide);
+                  if (king) {
+                    orderUnits(
+                      state,
+                      selectedIds.filter((id) => id !== king.id),
+                      { kind: 'GUARD', targetId: king.id },
+                    );
+                  }
+                }}
+                title="Selected blocks stay beside the king and defend him."
+              >
+                Guard the king
+              </button>
+              <button
+                className="button-secondary"
+                disabled={
+                  selectedUnits.length === 0 || !kingFor(controlledSide)
+                }
+                onClick={() => {
+                  const king = kingFor(controlledSide);
+                  if (king) {
+                    orderUnits(
+                      state,
+                      selectedIds.filter((id) => id !== king.id),
+                      { kind: 'ESCORT', targetId: king.id },
+                    );
+                  }
+                }}
+                title="Selected blocks ride with the king wherever he attacks."
+              >
+                Escort the king into battle
+              </button>
+              <span className="battle-sep" />
+              <button
+                className="button-secondary"
+                onClick={() =>
+                  orderUnits(
+                    state,
+                    kingsOf(controlledSide).map((king) => king.id),
+                    { kind: 'ATTACK' },
+                  )
+                }
+              >
+                The king leads the attack
+              </button>
+              <button
+                className="button-secondary"
+                onClick={() =>
+                  orderUnits(
+                    state,
+                    kingsOf(controlledSide).map((king) => king.id),
+                    { kind: 'HOLD' },
+                  )
+                }
+              >
+                The king holds back
+              </button>
+              <button
+                className="button-secondary"
+                onClick={() =>
+                  orderUnits(
+                    state,
+                    kingsOf(controlledSide).map((king) => king.id),
+                    {
+                      kind: 'MOVE',
+                      x: controlledSide === 'A' ? 25 : FIELD_WIDTH - 25,
+                      y: FIELD_HEIGHT / 2,
+                    },
+                  )
+                }
+              >
+                The king withdraws
               </button>
             </div>
           ) : null}

@@ -1,6 +1,7 @@
 import { EVENT_TYPES } from '@empire/domain';
 import type {
   Empire,
+  EmpireEconomy,
   EventType,
   Territory,
   TerritoryGeometry,
@@ -44,12 +45,16 @@ export interface CreateConquestTerritoryInput {
   /** Set when the land is taken by capturing a castle. */
   siege?: {
     castleId: string;
-    outcome: 'FALLEN' | 'SURRENDERED';
-    armySize: string;
-    engines: number;
+    outcome: 'FALLEN' | 'SURRENDERED' | 'PEACE';
+    soldiers: number;
+    cannons: number;
+    weeks: number;
+    reinforcements: number;
     seed: string;
     scripted: boolean;
   };
+  /** What the campaign cost each empire (applied to their economies). */
+  economyDeltas?: Record<string, Partial<EmpireEconomy>>;
 }
 
 export interface CreateConquestTerritoryResult {
@@ -64,6 +69,9 @@ export const API_BASE_URL = (
 
 export const DEMO_WORLD_ID =
   import.meta.env.VITE_DEMO_WORLD_ID ?? '10000000-0000-4000-8000-000000000001';
+
+/** Local demo worlds start blank on every page load unless this is 'false'. */
+export const FRESH_START = import.meta.env.VITE_FRESH_START !== 'false';
 
 export const IS_LOCAL_DEMO_MODE =
   import.meta.env.VITE_LOCAL_DEMO_MODE === 'true';
@@ -254,4 +262,22 @@ export async function fetchWorldSnapshot(
     );
   }
   return body;
+}
+
+/** Wipes the local demo world: no empires, territories or events remain. */
+export async function resetWorld(worldId: string): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `${API_BASE_URL}/worlds/${encodeURIComponent(worldId)}/reset`,
+      { method: 'POST', headers: { Accept: 'application/json' } },
+    );
+  } catch {
+    throw new Error(
+      `Could not reach the API at ${API_BASE_URL}. Check that the API is running.`,
+    );
+  }
+  if (!response.ok) {
+    throw new Error(`The world could not be reset (${response.status}).`);
+  }
 }

@@ -221,8 +221,10 @@ describe('LocalDemoService', () => {
         castleId: 'bran-castle',
         castleName: 'Bran Castle',
         outcome: 'FALLEN',
-        armySize: 'FIELD_ARMY',
-        engines: 3,
+        soldiers: 40,
+        cannons: 6,
+        weeks: 4,
+        reinforcements: 0,
         seed: 'test',
         scripted: false,
       },
@@ -234,7 +236,7 @@ describe('LocalDemoService', () => {
         castleId: 'bran-castle',
         castleName: 'Bran Castle',
         outcome: 'FALLEN',
-        engines: 3,
+        cannons: 6,
       },
     });
   });
@@ -264,5 +266,16 @@ describe('LocalDemoService', () => {
         year: 99999,
       }),
     ).toThrow(BadRequestException);
+  });
+
+  it('resets to a blank world on request', () => {
+    const service = createService({ enabled: true, writes: true });
+    createEmpire(service);
+    expect(service.getWorld(worldId).empires).toHaveLength(1);
+    const fresh = service.reset(worldId);
+    expect(fresh.empires).toEqual([]);
+    expect(fresh.territories).toEqual([]);
+    expect(fresh.events).toEqual([]);
+    expect(fresh.world.currentYear).toBe(fresh.world.startYear);
   });
 });

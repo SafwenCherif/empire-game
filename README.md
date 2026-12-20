@@ -18,7 +18,7 @@ npm run dev:api
 npm run dev:web
 ```
 
-Open `http://localhost:5173`. The API serves the seeded Mediterranean world from an explicitly local in-memory provider; timeline playback and map rendering use the normal domain engine/API path. Demo API mutations are in memory and reset when the API restarts. The map uses the public OpenStreetMap raster tile service, so map background tiles still need internet but no API key; the territory/event data and API are local.
+Open `http://localhost:5173`. The API serves the seeded Mediterranean world from an explicitly local in-memory provider; timeline playback and map rendering use the normal domain engine/API path. Demo API mutations are in memory and reset when the API restarts; the web app also starts every page load from a blank world (set `VITE_FRESH_START=false` in `.env.local` to keep data across refreshes). The map uses the public OpenStreetMap raster tile service, so map background tiles still need internet but no API key; the territory/event data and API are local.
 
 ## Optional PostgreSQL/PostGIS mode
 

@@ -24,9 +24,9 @@ const DEFAULT_DEMO_WORLD_ID = '10000000-0000-4000-8000-000000000001';
 @Injectable()
 export class LocalDemoService {
   private readonly enabled: boolean;
-  private readonly world: World;
-  private readonly empires: Empire[];
-  private readonly territories: Territory[];
+  private world: World;
+  private empires: Empire[];
+  private territories: Territory[];
   private events: WorldEvent[];
   private engine: SimulationEngine;
 
@@ -46,6 +46,19 @@ export class LocalDemoService {
 
   isEnabled(): boolean {
     return this.enabled;
+  }
+
+  /** Wipes every empire, territory and event: the world starts blank again. */
+  reset(worldId: string) {
+    this.assertWorld(worldId);
+    this.assertWritesEnabled();
+    const input = createLocalDemoWorld();
+    this.world = input.world;
+    this.empires = [...input.empires];
+    this.territories = [...input.territories];
+    this.events = [...input.events];
+    this.engine = this.createEngine();
+    return this.getWorld(worldId);
   }
 
   getWorld(worldId: string) {
@@ -282,8 +295,8 @@ export class LocalDemoService {
             : `${attacker.name} claims ${territory.name}`,
         description: request.siege
           ? defeatedNames.length > 0
-            ? `${request.siege.castleName} ${request.siege.outcome === 'SURRENDERED' ? 'surrenders' : 'falls by storm'} after a siege, and the land around it changes hands from ${defeatedNames.join(', ')}.`
-            : `${request.siege.castleName} ${request.siege.outcome === 'SURRENDERED' ? 'surrenders' : 'is taken by storm'} and the surrounding free land comes under ${attacker.name}.`
+            ? `${request.siege.castleName} ${request.siege.outcome === 'FALLEN' ? 'falls by storm' : request.siege.outcome === 'PEACE' ? 'opens its gates under a white flag' : 'surrenders'} after a siege, and the land around it changes hands from ${defeatedNames.join(', ')}.`
+            : `${request.siege.castleName} ${request.siege.outcome === 'FALLEN' ? 'is taken by storm' : request.siege.outcome === 'PEACE' ? 'opens its gates under a white flag' : 'surrenders'} and the surrounding free land comes under ${attacker.name}.`
           : defeatedNames.length > 0
             ? `${territory.name} changes hands after a border campaign against ${defeatedNames.join(', ')}.`
             : `${territory.name} is claimed as free land.`,
@@ -300,11 +313,22 @@ export class LocalDemoService {
                   castleId: request.siege.castleId,
                   castleName: request.siege.castleName,
                   outcome: request.siege.outcome,
-                  armySize: request.siege.armySize,
-                  engines: request.siege.engines,
+                  soldiers: request.siege.soldiers,
+                  cannons: request.siege.cannons,
+                  weeks: request.siege.weeks,
+                  reinforcements: request.siege.reinforcements,
                   seed: request.siege.seed,
                   scripted: request.siege.scripted,
                 },
+              }
+            : {}),
+          ...(request.economyDeltas
+            ? {
+                economyDeltas: Object.fromEntries(
+                  Object.entries(request.economyDeltas).filter(([empireId]) =>
+                    this.empires.some((empire) => empire.id === empireId),
+                  ),
+                ),
               }
             : {}),
           ...(geometryRevisions.length > 0

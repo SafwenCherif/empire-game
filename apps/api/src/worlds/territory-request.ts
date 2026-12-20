@@ -1,10 +1,10 @@
 import { BadRequestException } from '@nestjs/common';
 import {
-  ARMY_SIZES,
-  MAX_SIEGE_ENGINES,
-  MIN_SIEGE_ENGINES,
+  ECONOMY_KEYS,
+  MAX_SIEGE_CANNONS,
+  MAX_SIEGE_SOLDIERS,
   findCastle,
-  type ArmySize,
+  type EmpireEconomy,
 } from '@empire/domain';
 import type { Position, TerritoryGeometry } from '@empire/domain';
 
@@ -26,12 +26,16 @@ export interface CreateConquestTerritoryRequest {
   siege?: {
     castleId: string;
     castleName: string;
-    outcome: 'FALLEN' | 'SURRENDERED';
-    armySize: ArmySize | null;
-    engines: number | null;
+    outcome: 'FALLEN' | 'SURRENDERED' | 'PEACE';
+    soldiers: number | null;
+    cannons: number | null;
+    weeks: number | null;
+    reinforcements: number | null;
     seed: string | null;
     scripted: boolean;
   } | null;
+  /** What the campaign cost each empire (recorded on the event). */
+  economyDeltas?: Record<string, Partial<EmpireEconomy>>;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -350,29 +354,31 @@ export function parseCreateConquestTerritoryRequest(
     }
     const raw = body.siege as Record<string, unknown>;
     const outcome = raw.outcome ?? 'FALLEN';
-    if (outcome !== 'FALLEN' && outcome !== 'SURRENDERED') {
+    if (
+      outcome !== 'FALLEN' &&
+      outcome !== 'SURRENDERED' &&
+      outcome !== 'PEACE'
+    ) {
       throw new BadRequestException(
-        'A siege that takes land must end in FALLEN or SURRENDERED.',
+        'A siege that takes land must end in FALLEN, SURRENDERED or PEACE.',
       );
     }
-    const armySize =
-      raw.armySize === undefined || raw.armySize === null
-        ? null
-        : ARMY_SIZES.find((size) => size === raw.armySize);
-    if (armySize === undefined) {
-      throw new BadRequestException('siege.armySize is not supported.');
-    }
-    const engines =
-      raw.engines === undefined || raw.engines === null ? null : raw.engines;
-    if (
-      engines !== null &&
-      (typeof engines !== 'number' ||
-        !Number.isInteger(engines) ||
-        engines < MIN_SIEGE_ENGINES ||
-        engines > MAX_SIEGE_ENGINES)
-    ) {
-      throw new BadRequestException('siege.engines is out of range.');
-    }
+    const bounded = (
+      value: unknown,
+      field: string,
+      max: number,
+    ): number | null => {
+      if (value === undefined || value === null) return null;
+      if (
+        typeof value !== 'number' ||
+        !Number.isFinite(value) ||
+        value < 0 ||
+        value > max
+      ) {
+        throw new BadRequestException(`siege.${field} is out of range.`);
+      }
+      return value;
+    };
     const seed = raw.seed === undefined || raw.seed === null ? null : raw.seed;
     if (seed !== null && (typeof seed !== 'string' || seed.length > 64)) {
       throw new BadRequestException('siege.seed must be a short string.');
@@ -381,15 +387,49 @@ export function parseCreateConquestTerritoryRequest(
       castleId: castle.id,
       castleName: castle.name,
       outcome,
-      armySize,
-      engines,
+      soldiers: bounded(raw.soldiers, 'soldiers', MAX_SIEGE_SOLDIERS * 4),
+      cannons: bounded(raw.cannons, 'cannons', MAX_SIEGE_CANNONS * 4),
+      weeks: bounded(raw.weeks, 'weeks', 200),
+      reinforcements: bounded(raw.reinforcements, 'reinforcements', 50),
       seed,
       scripted: raw.scripted === true,
     };
   }
 
+  let economyDeltas: CreateConquestTerritoryRequest['economyDeltas'];
+  if (body.economyDeltas !== undefined && body.economyDeltas !== null) {
+    if (!isObject(body.economyDeltas)) {
+      throw new BadRequestException('economyDeltas must be an object.');
+    }
+    economyDeltas = {};
+    for (const [empireId, delta] of Object.entries(body.economyDeltas)) {
+      if (!isObject(delta)) {
+        throw new BadRequestException(
+          'economyDeltas must map empires to numbers.',
+        );
+      }
+      const clean: Partial<EmpireEconomy> = {};
+      for (const key of ECONOMY_KEYS) {
+        const value = delta[key];
+        if (value === undefined) continue;
+        if (
+          typeof value !== 'number' ||
+          !Number.isFinite(value) ||
+          Math.abs(value) > 1e7
+        ) {
+          throw new BadRequestException(
+            'economyDeltas values must be finite numbers.',
+          );
+        }
+        clean[key] = value;
+      }
+      economyDeltas[empireId] = clean;
+    }
+  }
+
   return {
     name: body.name.trim(),
+    ...(economyDeltas ? { economyDeltas } : {}),
     geometry: parseGeometry(body.geometry, true, !geometryProcessed),
     ...(siege ? { siege } : {}),
     geometryProcessed,

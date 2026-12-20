@@ -144,7 +144,7 @@ describe('player control', () => {
     const before = state.units.map((unit) => unit.x);
     for (let i = 0; i < 300; i += 1) stepBattle(state, 0.1);
     const moved = state.units.filter(
-      (unit, i) => Math.abs(unit.x - before[i]!) > 5,
+      (unit, i) => unit.type !== 'KING' && Math.abs(unit.x - before[i]!) > 5,
     );
     expect(moved.length).toBe(0);
     declareVictory(state, 'B');
@@ -164,5 +164,65 @@ describe('player control', () => {
     orderUnits(state, [unit.id], { kind: 'MOVE', x: unit.x + 120, y: unit.y });
     for (let i = 0; i < 200; i += 1) stepBattle(state, 0.1);
     expect(Math.abs(unit.x - (250 + 120))).toBeLessThan(80);
+  });
+
+  describe('kings', () => {
+    it('puts a king with a royal guard behind each empire\u2019s line', () => {
+      const state = createBattle({
+        attackers: [force('a', 40), force('c', 30)],
+        defenders: [force('b', 40)],
+        seed: 'kings',
+      });
+      const kings = state.units.filter((unit) => unit.type === 'KING');
+      expect(kings.filter((unit) => unit.side === 'A')).toHaveLength(2);
+      expect(kings.filter((unit) => unit.side === 'B')).toHaveLength(1);
+      const opted = createBattle({
+        attackers: [{ ...force('a', 40), king: false }],
+        defenders: [force('b', 40)],
+        seed: 'kings',
+      });
+      expect(
+        opted.units.some((unit) => unit.side === 'A' && unit.type === 'KING'),
+      ).toBe(false);
+    });
+
+    it('ends the battle when the lead king is slain', () => {
+      const state = createBattle({
+        attackers: [force('a', 40)],
+        defenders: [force('b', 40)],
+        seed: 'regicide',
+      });
+      const king = state.units.find(
+        (unit) => unit.side === 'B' && unit.type === 'KING',
+      )!;
+      king.count = 1;
+      stepBattle(state, 0.1);
+      expect(state.result).toMatchObject({ winner: 'A', reason: 'KING_SLAIN' });
+      expect(forceOutcomes(state).find((o) => o.side === 'B')!.kingFate).toBe(
+        'SLAIN',
+      );
+    });
+
+    it('keeps guards and escorts next to their king', () => {
+      const state = createBattle({
+        attackers: [force('a', 40)],
+        defenders: [force('b', 40)],
+        seed: 'guard',
+      });
+      const king = state.units.find(
+        (unit) => unit.side === 'A' && unit.type === 'KING',
+      )!;
+      const block = state.units.find(
+        (unit) => unit.side === 'A' && unit.type === 'INFANTRY',
+      )!;
+      setStance(state, 'A', 'HOLD');
+      setStance(state, 'B', 'HOLD');
+      state.ai.B = false;
+      orderUnits(state, [block.id], { kind: 'GUARD', targetId: king.id });
+      for (let i = 0; i < 600; i += 1) stepBattle(state, 0.1);
+      expect(Math.hypot(block.x - king.x, block.y - king.y)).toBeLessThan(140);
+      setStance(state, 'A', 'ADVANCE');
+      expect(block.order.kind).toBe('GUARD');
+    });
   });
 });

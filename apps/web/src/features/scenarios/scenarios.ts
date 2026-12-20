@@ -1,9 +1,11 @@
-import type { ArmySize, Position } from '@empire/domain';
+import type { EmpireEconomy, Position } from '@empire/domain';
 
 export interface ScenarioEmpire {
   key: string;
   name: string;
   color: string;
+  /** The empire's economy in the scenario's year. */
+  economy: EmpireEconomy;
 }
 
 export interface ScenarioTerritory {
@@ -26,8 +28,8 @@ export interface Scenario {
   focus: {
     castleId: string;
     besiegerEmpire: string;
-    armySize: ArmySize;
-    engines: number;
+    soldiers: number;
+    cannons: number;
   };
 }
 
@@ -38,8 +40,34 @@ export const CONSTANTINOPLE_1453: Scenario = {
   summary:
     "Sultan Mehmed II besieges the last stronghold of the Byzantine Empire with a vast army and the great bombards. The empires' founding events are placed in 1453 so the scenario starts on the eve of the siege; the siege itself is yours to play.",
   empires: [
-    { key: 'byzantine', name: 'Byzantine Empire', color: '#7a4cc4' },
-    { key: 'ottoman', name: 'Ottoman Empire', color: '#3f9d63' },
+    {
+      key: 'byzantine',
+      name: 'Byzantine Empire',
+      color: '#7a4cc4',
+      economy: {
+        treasury: 3000,
+        income: 200,
+        food: 500,
+        harvest: 100,
+        manpower: 60,
+        readiness: 62,
+        cannons: 14,
+      },
+    },
+    {
+      key: 'ottoman',
+      name: 'Ottoman Empire',
+      color: '#3f9d63',
+      economy: {
+        treasury: 40000,
+        income: 2500,
+        food: 3000,
+        harvest: 800,
+        manpower: 400,
+        readiness: 88,
+        cannons: 60,
+      },
+    },
   ],
   territories: [
     {
@@ -121,8 +149,8 @@ export const CONSTANTINOPLE_1453: Scenario = {
   focus: {
     castleId: 'constantinople',
     besiegerEmpire: 'ottoman',
-    armySize: 'IMPERIAL_HOST',
-    engines: 6,
+    soldiers: 80,
+    cannons: 30,
   },
 };
 

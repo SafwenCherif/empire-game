@@ -86,6 +86,11 @@ export class WorldsController {
     );
   }
 
+  @Post(':worldId/reset')
+  resetWorld(@Param('worldId') worldId: string) {
+    return this.worlds.resetWorld(worldId);
+  }
+
   @Post(':worldId/advance')
   advanceYear(
     @Param('worldId') worldId: string,

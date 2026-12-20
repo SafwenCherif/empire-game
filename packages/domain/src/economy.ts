@@ -38,7 +38,8 @@ export const DEFAULT_ECONOMY: Readonly<EmpireEconomy> = {
   harvest: 150,
   manpower: 120,
   readiness: 65,
-  cannons: 0,
+  // Every realm has guns; the player can raise or cut the arsenal.
+  cannons: 24,
 };
 
 export interface EmpireEconomyState extends EmpireEconomy {
@@ -312,4 +313,13 @@ export function campaignDeltas(
     // A hard campaign leaves the realm's warriors worn.
     readiness: -Math.round((100 - assessment.condition) / 8),
   };
+}
+
+/** Weeks of rations an army carries into a siege, from its assessment. */
+export function supplyWeeks(assessment: MobilizationAssessment): number {
+  const covered =
+    assessment.foodNeed > 0
+      ? 1 - Math.min(1, assessment.foodShortfall / assessment.foodNeed)
+      : 1;
+  return Math.max(4, Math.round(assessment.campaignMonths * 3.5 * covered));
 }
