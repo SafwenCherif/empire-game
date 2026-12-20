@@ -84,7 +84,7 @@ The map, local timeline controls, local-demo conquest action, and freehand terri
 
 The seeded world ID is `10000000-0000-4000-8000-000000000001`:
 
-- `Mediterranean Sandbox`, start 1000, end 1200, current year 1080.
+- `Mediterranean Sandbox`, start 1000, end 1500, current year 1080.
 - Two empires: Safwenian (red, starts with Tunisia only) and Algerian Empire (gold, starts with Algeria only).
 - **15 country-shaped territories** (Morocco, Algeria, Tunisia, Libya, Egypt, Spain, France, Italy, Greece, Turkey, Cyprus, Syria, Lebanon, Israel, Palestine) with real geographic polygons from `apps/api/src/worlds/mediterranean-geometries.ts`.
 - The two demo empires are founded at 1000, but every mapped territory starts neutral/unclaimed for free-land and empire-founding tests.

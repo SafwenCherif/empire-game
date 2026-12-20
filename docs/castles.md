@@ -33,3 +33,11 @@ Also fixed on the way: `normalizeGeometry` in `land-clip.ts` un-kinked polygons 
 - **Recording:** a fallen or surrendered castle goes through the Phase 2 capture path with `siege.outcome`, `armySize`, `engines`, `seed` and `scripted` in the event metadata. A failed siege is recorded as a `CUSTOM` event "X fails to take Y" (`metadata.siege.outcome = 'HELD'`), using the new optional `year` field on `POST /worlds/:id/events` so it lands in the year being edited.
 
 The outcome is computed in the browser and the server validates the shape of what it is told, not the odds. This is fine for a sandbox; a competitive mode would resolve sieges server-side.
+
+## Scenarios and the 1500 AD timeline (Phase 4)
+
+- The default demo world now runs **1000-1500 AD** (`apps/api/src/worlds/local-demo-world.ts`, and the PostGIS seed), so the cannon era (from 1400) is reachable.
+- **Scenarios** (`apps/web/src/features/scenarios/`): a scenario is a set of empires and rough territory outlines for one year. `loadScenario()` cuts each outline to real land and around the earlier ones, then records it through the normal `POST /worlds/:id/territories/conquest` endpoint, so scenarios need no special server support. The "Scenarios" card appears in the side panel while the world is empty (local demo).
+- **The Fall of Constantinople, 1453** is the first scenario: Byzantine Empire (the city and the Despotate of the Morea) against the Ottoman Empire. Loading it jumps to 1453, selects Constantinople and pre-fills an Ottoman imperial host with six cannons; you play the siege yourself.
+- Founding events of scenario empires are placed in the scenario's year (a simplification: the empires did not literally begin in 1453).
+- Captured land is now cut with the plain siege circle instead of its land-clipped version, so no coastal slivers of the old owner's territory survive inside the captured zone. The Constantinople castle entry is named just "Constantinople".

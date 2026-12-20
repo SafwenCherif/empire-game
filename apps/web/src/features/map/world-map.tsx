@@ -855,7 +855,7 @@ export default function WorldMap({
     ) {
       map.flyTo({
         center: entry.castle.position,
-        zoom: Math.max(map.getZoom(), minZoom + 0.5),
+        zoom: Math.max(map.getZoom(), minZoom + 1.8),
         duration: 500,
       });
     }

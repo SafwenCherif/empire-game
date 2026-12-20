@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -40,6 +41,8 @@ import {
 import { useSimulatorStore } from './stores/simulator-store.js';
 import SiegeScene from './features/siege/siege-scene.js';
 import { ARMY_LABELS, ENGINE_LABELS } from './features/siege/siege-labels.js';
+import { loadScenario } from './features/scenarios/load-scenario.js';
+import { SCENARIOS, type Scenario } from './features/scenarios/scenarios.js';
 import { YearTimeline } from './features/timeline/year-timeline.js';
 import {
   clipDrawnToLand,
@@ -157,6 +160,14 @@ export default function App() {
   const [engineCount, setEngineCount] = useState(3);
   const [siegeMode, setSiegeMode] = useState<'FATE' | 'DECREE'>('FATE');
   const [siegePlan, setSiegePlan] = useState<SiegePlan | null>(null);
+  const [scenarioBusy, setScenarioBusy] = useState(false);
+  const [scenarioError, setScenarioError] = useState<string | null>(null);
+  const scenarioPresetRef = useRef<{
+    castleId: string;
+    attackerId: string;
+    armySize: ArmySize;
+    engines: number;
+  } | null>(null);
   const [besiegeBusy, setBesiegeBusy] = useState(false);
   const [besiegeError, setBesiegeError] = useState<string | null>(null);
   const [besiegeFeedback, setBesiegeFeedback] = useState<{
@@ -220,8 +231,17 @@ export default function App() {
   }, [selectedTerritoryId]);
 
   useEffect(() => {
-    setBesiegerId('');
     setBesiegeError(null);
+    const preset = scenarioPresetRef.current;
+    if (preset && preset.castleId === selectedCastleId) {
+      // A freshly loaded scenario suggests who should besiege, and how.
+      scenarioPresetRef.current = null;
+      setBesiegerId(preset.attackerId);
+      setArmySize(preset.armySize);
+      setEngineCount(preset.engines);
+    } else {
+      setBesiegerId('');
+    }
   }, [selectedCastleId]);
 
   const loadWorld = useCallback(
@@ -389,6 +409,39 @@ export default function App() {
     }
   };
 
+  const startScenario = async (scenario: Scenario): Promise<void> => {
+    if (!IS_LOCAL_DEMO_MODE) return;
+    setScenarioBusy(true);
+    setScenarioError(null);
+    try {
+      const { empireIds } = await loadScenario(world.id, scenario);
+      const attackerId = empireIds[scenario.focus.besiegerEmpire];
+      if (attackerId) {
+        scenarioPresetRef.current = {
+          castleId: scenario.focus.castleId,
+          attackerId,
+          armySize: scenario.focus.armySize,
+          engines: scenario.focus.engines,
+        };
+      }
+      const refreshed = await loadWorld();
+      if (!refreshed) {
+        throw new Error(
+          'The scenario was created, but the map could not be reloaded. Refresh the page.',
+        );
+      }
+      setTimelineYear(scenario.year);
+      selectCastle(scenario.focus.castleId);
+    } catch (error) {
+      scenarioPresetRef.current = null;
+      setScenarioError(
+        error instanceof Error ? error.message : 'The scenario failed to load.',
+      );
+    } finally {
+      setScenarioBusy(false);
+    }
+  };
+
   const layHostSiege = (): void => {
     if (!IS_LOCAL_DEMO_MODE || !selectedCastleView || !besiegerId) return;
     const castle = selectedCastleView.castle;
@@ -502,21 +555,24 @@ export default function App() {
         );
       }
 
-      // Enemy land inside the circle is taken, not respected.
+      // Enemy land inside the circle is taken, not respected. Cut with the
+      // plain circle (not the land-clipped one) so no coastal slivers of the
+      // old owner's land survive inside the captured zone.
+      const captureZone = unionGeometries([siegeRegion(castle), region])!;
       const geometryRevisions = territories.flatMap((territory) => {
         const ownerId = state.ownership[territory.id] ?? null;
         if (
           ownerId === null ||
           ownerId === attacker.id ||
           territory.areaSqKm <= 0 ||
-          intersectGeometries(region, territory.geometry) === null
+          intersectGeometries(captureZone, territory.geometry) === null
         ) {
           return [];
         }
         return [
           {
             territoryId: territory.id,
-            geometry: subtractGeometry(territory.geometry, region),
+            geometry: subtractGeometry(territory.geometry, captureZone),
           },
         ];
       });
@@ -1334,6 +1390,32 @@ export default function App() {
                   </div>
                 </div>
               </section>
+
+              {IS_LOCAL_DEMO_MODE && empires.length === 0 ? (
+                <section className="detail-section">
+                  <div className="panel-kicker">SCENARIOS</div>
+                  {SCENARIOS.map((scenario) => (
+                    <div className="local-action" key={scenario.id}>
+                      <strong>
+                        {scenario.title}, {formatYear(scenario.year)}
+                      </strong>
+                      <p className="muted-copy">{scenario.summary}</p>
+                      <button
+                        className="button-primary"
+                        disabled={scenarioBusy}
+                        onClick={() => void startScenario(scenario)}
+                      >
+                        {scenarioBusy ? 'Setting the stage…' : 'Load scenario'}
+                      </button>
+                    </div>
+                  ))}
+                  {scenarioError ? (
+                    <p className="muted-copy map-hint-error" role="alert">
+                      {scenarioError}
+                    </p>
+                  ) : null}
+                </section>
+              ) : null}
 
               <section className="empire-section">
                 <div className="section-heading">

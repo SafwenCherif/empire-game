@@ -88,14 +88,7 @@ const K = 'CASTLE';
  */
 export const CASTLES: readonly Castle[] = [
   // Byzantium, Balkans, Black Sea
-  castle(
-    'Walls of Constantinople',
-    41.0131,
-    28.9239,
-    C,
-    413,
-    'Byzantine Empire',
-  ),
+  castle('Constantinople', 41.0131, 28.9239, C, 413, 'Byzantine Empire'),
   castle('Rumeli Hisari', 41.0847, 29.0564, F, 1452, 'Ottoman Empire'),
   castle('Anadolu Hisari', 41.0832, 29.0672, K, 1393, 'Ottoman Empire'),
   castle('Yedikule Fortress', 40.995, 28.923, K, 1458, 'Ottoman Empire'),

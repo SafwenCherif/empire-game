@@ -10,7 +10,7 @@ const world: World = {
     'A blank world for creating territories, empires, and history through time.',
   startYear: 1000,
   currentYear: 1000,
-  endYear: 1200,
+  endYear: 1500,
   status: 'ACTIVE',
 };
 
