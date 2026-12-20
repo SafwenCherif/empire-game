@@ -227,6 +227,7 @@ describe('LocalDemoService', () => {
         reinforcements: 0,
         seed: 'test',
         scripted: false,
+        decidedInField: false,
       },
     });
     const event = result.events.find((entry) => entry.type === 'CONQUEST');

@@ -41,6 +41,8 @@ export interface ForceSpec {
   condition: number;
   /** Whether the empire's king rides to war (default true). */
   king?: boolean;
+  /** Added to the army's morale at the start (e.g. after a naval bombardment). */
+  moraleBonus?: number;
 }
 
 export interface BattleSetup {
@@ -264,7 +266,11 @@ function spawnSide(
 
   const add = (type: UnitType, item: Pending, x: number, y: number): void => {
     const force = forces[item.forceIndex]!;
-    const morale0 = clamp(45 + 0.5 * force.condition, 20, 95);
+    const morale0 = clamp(
+      45 + 0.5 * force.condition + (force.moraleBonus ?? 0),
+      12,
+      98,
+    );
     state.units.push({
       id: state.nextId++,
       side,
@@ -1342,4 +1348,18 @@ export function sideSummary(
         weighted,
     ),
   };
+}
+
+/**
+ * Fights the whole battle with the AI commanding both armies and returns the
+ * finished state: the "no scene, just the result" way to settle a war.
+ */
+export function autoResolveBattle(setup: BattleSetup): BattleState {
+  const state = createBattle(setup);
+  state.ai.A = true;
+  state.ai.B = true;
+  for (let step = 0; step < 30000 && !state.result; step += 1) {
+    stepBattle(state, 0.1);
+  }
+  return state;
 }

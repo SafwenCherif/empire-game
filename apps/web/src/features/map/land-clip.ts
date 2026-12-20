@@ -181,3 +181,53 @@ function globalLandGeometry(): MultiPolygonGeometry {
   };
   return cachedGlobalLand;
 }
+
+/** True when a point lies on land according to the bundled coastline data. */
+export function isOnLand(position: Position): boolean {
+  const land = globalLandGeometry();
+  return land.coordinates.some((polygon) => {
+    const [outer, ...holes] = polygon;
+    if (!outer || !ringContains(outer, position)) return false;
+    return !holes.some((hole) => ringContains(hole, position));
+  });
+}
+
+function ringContains(ring: readonly Position[], point: Position): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i]!;
+    const [xj, yj] = ring[j]!;
+    if (
+      yi > point[1] !== yj > point[1] &&
+      point[0] < ((xj - xi) * (point[1] - yi)) / (yj - yi) + xi
+    ) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/** Rough area of a geometry in km² (equirectangular approximation). */
+export function approxAreaSqKm(geometry: TerritoryGeometry): number {
+  const polygons =
+    geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates;
+  const ringArea = (ring: readonly Position[]): number => {
+    let area = 0;
+    for (let i = 0; i < ring.length - 1; i += 1) {
+      const [x0, y0] = ring[i]!;
+      const [x1, y1] = ring[i + 1]!;
+      const lat = ((y0 + y1) / 2) * (Math.PI / 180);
+      area += (x0 * y1 - x1 * y0) * Math.cos(lat);
+    }
+    return Math.abs(area / 2) * 111.32 * 110.57;
+  };
+  return polygons.reduce(
+    (total, rings) =>
+      total +
+      rings.reduce(
+        (sum, ring, index) => sum + ringArea(ring) * (index === 0 ? 1 : -1),
+        0,
+      ),
+    0,
+  );
+}

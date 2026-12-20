@@ -35,6 +35,8 @@ interface SiegeSetupProps {
   error: string | null;
   feedback: string | null;
   onLaySiege: (launch: SiegeLaunch) => void;
+  /** Takes the castle at once, with no siege and no scenes. */
+  onInstantCapture: (attackerId: string) => void;
 }
 
 export function SiegeSetupPanel({
@@ -50,6 +52,7 @@ export function SiegeSetupPanel({
   error,
   feedback,
   onLaySiege,
+  onInstantCapture,
 }: SiegeSetupProps) {
   const [attackerId, setAttackerId] = useState(preset?.attackerId ?? '');
   const [soldiers, setSoldiers] = useState(preset?.soldiers ?? 30);
@@ -243,7 +246,15 @@ export function SiegeSetupPanel({
         disabled={!attacker || busy}
         onClick={lay}
       >
-        {busy ? 'Recording…' : 'Lay siege'}
+        {busy ? 'Recording…' : 'Lay siege (with scenes)'}
+      </button>
+      <button
+        className="button-secondary"
+        disabled={!attacker || busy}
+        onClick={() => attacker && onInstantCapture(attacker.id)}
+        title="Skip the simulation: the castle and its land change hands immediately."
+      >
+        Capture instantly (no simulation)
       </button>
       {error ? (
         <p className="muted-copy map-hint-error" role="alert">

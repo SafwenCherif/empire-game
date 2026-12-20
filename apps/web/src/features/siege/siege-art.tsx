@@ -10,55 +10,98 @@ export interface SkyPalette {
   top: string;
   mid: string;
   low: string;
-  sun: string;
   /** 0 (bright day) to 1 (dark night): drives windows, torches and stars. */
   night: number;
   sunX: number;
   sunY: number;
+  sunVisible: boolean;
+  moonX: number;
+  moonY: number;
+  moonVisible: boolean;
 }
 
-const PALETTES: readonly SkyPalette[] = [
-  {
-    top: '#27375a',
-    mid: '#c97b6b',
-    low: '#f4b97c',
-    sun: '#ffd08a',
-    night: 0.2,
-    sunX: 130,
-    sunY: 330,
-  },
-  {
-    top: '#4a7fb5',
-    mid: '#8fb8de',
-    low: '#dcebf2',
-    sun: '#fff3c4',
-    night: 0,
-    sunX: 480,
-    sunY: 90,
-  },
-  {
-    top: '#2a2b55',
-    mid: '#a8506a',
-    low: '#f0975a',
-    sun: '#ff9f5a',
-    night: 0.45,
-    sunX: 880,
-    sunY: 300,
-  },
-  {
-    top: '#080f22',
-    mid: '#16223f',
-    low: '#2d3b62',
-    sun: '#dfe6ff',
-    night: 1,
-    sunX: 760,
-    sunY: 90,
-  },
+/** Colour stops over one day: 0 is midnight, 0.5 is noon. */
+const DAY_STOPS: readonly {
+  t: number;
+  top: string;
+  mid: string;
+  low: string;
+}[] = [
+  { t: 0, top: '#05091a', mid: '#0d1630', low: '#1b2a4d' },
+  { t: 0.2, top: '#1f2c4f', mid: '#8a5a72', low: '#e29a6a' },
+  { t: 0.3, top: '#3d6aa5', mid: '#86b0d6', low: '#e8d9b8' },
+  { t: 0.5, top: '#3f78b8', mid: '#8dbbe0', low: '#d9ecf3' },
+  { t: 0.7, top: '#3a5f9a', mid: '#b9a2a0', low: '#f2c48a' },
+  { t: 0.8, top: '#262a58', mid: '#a24f6a', low: '#f19558' },
+  { t: 0.9, top: '#0e1530', mid: '#25305a', low: '#4a4a72' },
+  { t: 1, top: '#05091a', mid: '#0d1630', low: '#1b2a4d' },
 ];
 
-/** The siege starts at dawn; every three weeks the sky moves on. */
-export function skyFor(round: number): SkyPalette {
-  return PALETTES[Math.floor(round / 3) % PALETTES.length]!;
+function hexToRgb(hex: string): [number, number, number] {
+  const value = parseInt(hex.slice(1), 16);
+  return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+}
+
+function mix(a: string, b: string, amount: number): string {
+  const [ar, ag, ab] = hexToRgb(a);
+  const [br, bg, bb] = hexToRgb(b);
+  const channel = (x: number, y: number): number =>
+    Math.round(x + (y - x) * amount);
+  return `rgb(${channel(ar, br)}, ${channel(ag, bg)}, ${channel(ab, bb)})`;
+}
+
+/**
+ * The sky at a time of day (0-1, wrapping): colours blend between dawn, noon,
+ * dusk and night, and the sun and moon follow arcs across the sky.
+ */
+export function skyAt(time: number, weather: string = 'CLEAR'): SkyPalette {
+  const t = ((time % 1) + 1) % 1;
+  let from = DAY_STOPS[0]!;
+  let to = DAY_STOPS[1]!;
+  for (let index = 0; index < DAY_STOPS.length - 1; index += 1) {
+    if (t >= DAY_STOPS[index]!.t && t <= DAY_STOPS[index + 1]!.t) {
+      from = DAY_STOPS[index]!;
+      to = DAY_STOPS[index + 1]!;
+      break;
+    }
+  }
+  const amount = (t - from.t) / Math.max(0.0001, to.t - from.t);
+  // Bad weather greys and darkens the sky.
+  const gloom =
+    weather === 'STORM'
+      ? 0.55
+      : weather === 'RAIN' || weather === 'SNOW'
+        ? 0.35
+        : 0;
+  const grey = (color: string): string =>
+    gloom > 0 ? mixRgb(color, '#4a4f58', gloom) : color;
+  const daylight = Math.max(
+    0,
+    Math.min(1, Math.sin((t - 0.25) * Math.PI * 2) * 1.4 + 0.2),
+  );
+  const sunU = (t - 0.2) / 0.6;
+  const moonT = (t + 0.5) % 1;
+  const moonU = (moonT - 0.2) / 0.6;
+  return {
+    top: grey(mix(from.top, to.top, amount)),
+    mid: grey(mix(from.mid, to.mid, amount)),
+    low: grey(mix(from.low, to.low, amount)),
+    night: 1 - daylight,
+    sunX: 70 + sunU * 860,
+    sunY: 335 - Math.sin(Math.max(0, Math.min(1, sunU)) * Math.PI) * 270,
+    sunVisible: sunU >= -0.05 && sunU <= 1.05,
+    moonX: 70 + moonU * 860,
+    moonY: 335 - Math.sin(Math.max(0, Math.min(1, moonU)) * Math.PI) * 250,
+    moonVisible: moonU >= -0.05 && moonU <= 1.05,
+  };
+}
+
+function mixRgb(color: string, hex: string, amount: number): string {
+  const parts = color.match(/\d+/g)?.map(Number) ?? [0, 0, 0];
+  const [br, bg, bb] = hexToRgb(hex);
+  const channel = (x: number, y: number): number =>
+    Math.round(x + (y - x) * amount);
+  return `rgb(${channel(parts[0] ?? 0, br)}, ${channel(parts[1] ?? 0, bg)}, ${channel(parts[2] ?? 0, bb)})`;
 }
 
 export function SiegeDefs() {
@@ -192,26 +235,33 @@ export function SiegeDefs() {
   );
 }
 
-export function Sky({ palette }: { palette: SkyPalette }) {
-  const transition = { transition: 'stop-color 2.6s ease' } as const;
+export function Sky({
+  palette,
+  weather,
+}: {
+  palette: SkyPalette;
+  weather: string;
+}) {
+  const overcast =
+    weather === 'RAIN' || weather === 'STORM' || weather === 'SNOW';
+  const cloudColor =
+    palette.night > 0.6 ? '#9aa4c0' : overcast ? '#8a919c' : '#ffffff';
   return (
     <g>
       <defs>
         <linearGradient id="sg2-sky" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" style={{ stopColor: palette.top, ...transition }} />
-          <stop
-            offset="0.6"
-            style={{ stopColor: palette.mid, ...transition }}
-          />
-          <stop offset="1" style={{ stopColor: palette.low, ...transition }} />
+          <stop offset="0" stopColor={palette.top} />
+          <stop offset="0.6" stopColor={palette.mid} />
+          <stop offset="1" stopColor={palette.low} />
         </linearGradient>
       </defs>
       <rect width={VIEW_W} height={GROUND} fill="url(#sg2-sky)" />
       <g
-        className="sg2-stars"
-        style={{ opacity: palette.night > 0.6 ? 0.95 : 0 }}
+        style={{
+          opacity: Math.max(0, Math.min(1, (palette.night - 0.45) * 2.2)),
+        }}
       >
-        {Array.from({ length: 46 }, (_, index) => (
+        {Array.from({ length: 52 }, (_, index) => (
           <circle
             key={index}
             cx={(index * 197) % VIEW_W}
@@ -222,34 +272,44 @@ export function Sky({ palette }: { palette: SkyPalette }) {
           />
         ))}
       </g>
-      <g
-        className="sg2-sun"
-        style={{ transform: `translate(${palette.sunX}px, ${palette.sunY}px)` }}
-      >
-        <circle
-          r="70"
-          fill="url(#sg2-glow)"
-          opacity={palette.night > 0.6 ? 0.2 : 0.7}
-        />
-        <circle r={palette.night > 0.6 ? 20 : 26} fill={palette.sun} />
-      </g>
+      {palette.sunVisible ? (
+        <g transform={`translate(${palette.sunX} ${palette.sunY})`}>
+          <circle
+            r="80"
+            fill="url(#sg2-glow)"
+            opacity={overcast ? 0.25 : 0.75}
+          />
+          <circle
+            r="26"
+            fill={palette.sunY > 260 ? '#ffb15e' : '#fff3c4'}
+            opacity={overcast ? 0.55 : 1}
+          />
+        </g>
+      ) : null}
+      {palette.moonVisible ? (
+        <g transform={`translate(${palette.moonX} ${palette.moonY})`}>
+          <circle r="46" fill="#dfe6ff" opacity={overcast ? 0.05 : 0.16} />
+          <circle r="19" fill="#eef1ff" opacity={overcast ? 0.5 : 1} />
+          <circle cx="-7" cy="-3" r="19" fill={palette.top} opacity="0.55" />
+          <circle cx="6" cy="5" r="2.4" fill="#c9cfe6" opacity="0.6" />
+        </g>
+      ) : null}
       {[0, 1, 2].map((cloud) => (
         <g
           key={cloud}
           className={`sg2-cloud sg2-cloud-${cloud}`}
-          opacity={palette.night > 0.6 ? 0.18 : 0.55}
+          opacity={overcast ? 0.8 : palette.night > 0.6 ? 0.2 : 0.55}
         >
-          <ellipse cx="0" cy="0" rx="60" ry="13" fill="#fff" />
-          <ellipse cx="-30" cy="-9" rx="32" ry="12" fill="#fff" />
-          <ellipse cx="22" cy="-12" rx="38" ry="14" fill="#fff" />
+          <ellipse cx="0" cy="0" rx="60" ry="13" fill={cloudColor} />
+          <ellipse cx="-30" cy="-9" rx="32" ry="12" fill={cloudColor} />
+          <ellipse cx="22" cy="-12" rx="38" ry="14" fill={cloudColor} />
         </g>
       ))}
       <g
-        className="sg2-birds"
         fill="none"
         stroke="#1b1b24"
         strokeWidth="1.4"
-        opacity={palette.night > 0.6 ? 0 : 0.6}
+        opacity={palette.night > 0.5 || overcast ? 0 : 0.6}
       >
         {[0, 1, 2].map((bird) => (
           <path
@@ -263,12 +323,74 @@ export function Sky({ palette }: { palette: SkyPalette }) {
   );
 }
 
+/** Rain, snow and lightning drawn over the whole scene. */
+export function WeatherFx({ weather }: { weather: string }) {
+  if (weather === 'RAIN' || weather === 'STORM') {
+    const count = weather === 'STORM' ? 110 : 70;
+    return (
+      <g pointerEvents="none">
+        {Array.from({ length: count }, (_, index) => (
+          <path
+            key={index}
+            className="sg2-raindrop"
+            d="M0 0l-5 16"
+            stroke="rgba(190,205,230,0.55)"
+            strokeWidth="1.2"
+            style={{
+              ['--x' as string]: `${(index * 37) % VIEW_W}px`,
+              animationDelay: `${((index * 53) % 100) / 100}s`,
+              animationDuration: `${weather === 'STORM' ? 0.55 : 0.8}s`,
+            }}
+          />
+        ))}
+        {weather === 'STORM' ? (
+          <rect
+            className="sg2-lightning"
+            width={VIEW_W}
+            height={VIEW_H}
+            fill="#e6eeff"
+          />
+        ) : null}
+      </g>
+    );
+  }
+  if (weather === 'SNOW') {
+    return (
+      <g pointerEvents="none">
+        {Array.from({ length: 70 }, (_, index) => (
+          <circle
+            key={index}
+            className="sg2-snowflake"
+            r={1.2 + (index % 3) * 0.7}
+            fill="#f4f8ff"
+            style={{
+              transform: `translate(${(index * 71) % VIEW_W}px, ${-20}px)`,
+              animationDelay: `${((index * 47) % 100) / 18}s`,
+              animationDuration: `${4 + (index % 5)}s`,
+            }}
+          />
+        ))}
+      </g>
+    );
+  }
+  if (weather === 'HEAT') {
+    return (
+      <rect
+        className="sg2-heat"
+        width={VIEW_W}
+        height={GROUND}
+        fill="rgba(255,190,90,0.08)"
+        pointerEvents="none"
+      />
+    );
+  }
+  return null;
+}
+
 export function Landscape({ night }: { night: number }) {
-  const shade = night > 0.6 ? 0.45 : night > 0.3 ? 0.7 : 1;
+  const shade = 1 - night * 0.58;
   return (
-    <g
-      style={{ filter: `brightness(${shade})`, transition: 'filter 2.6s ease' }}
-    >
+    <g style={{ filter: `brightness(${shade})` }}>
       <path
         d="M0 330L90 270L170 312L290 236L400 318L520 262L640 322L760 250L880 316L1000 270V420H0z"
         fill="#3d4a5a"
@@ -308,7 +430,15 @@ export function Landscape({ night }: { night: number }) {
   );
 }
 
-function Flame({ x, y, size = 1 }: { x: number; y: number; size?: number }) {
+export function Flame({
+  x,
+  y,
+  size = 1,
+}: {
+  x: number;
+  y: number;
+  size?: number;
+}) {
   return (
     <g transform={`translate(${x} ${y}) scale(${size})`}>
       <path
@@ -870,7 +1000,35 @@ export function TurnFx({
         </g>
       )}
 
-      {report.defenderAction === 'SORTIE' && (
+      {report.attackerAction === 'BLOCKADE' && (
+        <g>
+          {Array.from({ length: 12 }, (_, index) => (
+            <g
+              key={index}
+              transform={`translate(${470 + index * 8} ${GROUND + 4 + (index % 3) * 6})`}
+            >
+              <g
+                className="sg2-patrol"
+                style={{ animationDelay: `${index * 0.12}s` }}
+              >
+                <use href="#sg2-soldier" style={{ color: attackerColor }} />
+              </g>
+            </g>
+          ))}
+          {Array.from({ length: 9 }, (_, index) => (
+            <path
+              key={index}
+              className="sg2-stake"
+              d={`M${540 + index * 3} ${GROUND + 6}l1.5 -14l1.5 14z`}
+              fill="#6b4a2a"
+              style={{ animationDelay: `${0.3 + index * 0.1}s` }}
+            />
+          ))}
+        </g>
+      )}
+
+      {(report.defenderAction === 'SORTIE' ||
+        report.defenderAction === 'OPEN_BATTLE') && (
         <g>
           {Array.from({ length: 9 }, (_, index) => (
             <g

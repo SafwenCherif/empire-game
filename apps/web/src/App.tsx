@@ -12,14 +12,17 @@ import {
   castleControl,
   castlesAtYear,
   alliancesAt,
+  autoResolveBattle,
   alliesOf,
   campaignDeltas,
   circlePolygon,
   economiesAt,
   economyDeltaMetadata,
+  empireCapital,
   economySetMetadata,
-  empireCentroid,
+  empireSeat,
   forceOutcomes,
+  geometryCentroid,
   geometryContainsPoint,
   SIEGE_TERRITORY_PREFIX,
   siegeForceOutcomes,
@@ -36,6 +39,7 @@ import type {
   TerritoryGeometry,
 } from '@empire/domain';
 const WorldMap = lazy(() => import('./features/map/world-map.tsx'));
+const MarchScene = lazy(() => import('./features/war/march-scene.tsx'));
 import {
   API_BASE_URL,
   DEMO_WORLD_ID,
@@ -58,13 +62,24 @@ import type {
   SiegeLaunch,
 } from './features/siege/siege-types.js';
 import { EmpireWarPanel } from './features/war/empire-war-panel.js';
-import { WarRoom, type BattleLaunch } from './features/war/war-room.js';
+import {
+  WarRoom,
+  type BattleLaunch,
+  type MarchPlan,
+  type WarStart,
+} from './features/war/war-room.js';
 import BattleScene from './features/war/battle-scene.js';
+import NavalScene from './features/war/naval-scene.js';
+import {
+  BattleSummary,
+  WarDefeatDialog,
+} from './features/war/battle-summary.js';
 import { loadScenario } from './features/scenarios/load-scenario.js';
 import { SCENARIOS, type Scenario } from './features/scenarios/scenarios.js';
 import { YearTimeline } from './features/timeline/year-timeline.js';
 import {
   clipDrawnToLand,
+  approxAreaSqKm,
   intersectGeometries,
   subtractGeometry,
   unionGeometries,
@@ -79,6 +94,39 @@ const REASON_TEXT = {
   KING_SLAIN: 'The king of the beaten army was slain and its host dissolved.',
 } as const;
 
+interface WarRoomRequest {
+  attackerId: string | null;
+  defenderId?: string | null;
+  lock?: boolean;
+  note?: string | null;
+  coastal?: boolean;
+  defaultPlace?: Position | null;
+}
+
+/** What a war is fought over: it decides what happens when the battle ends. */
+type WarContext =
+  | { kind: 'DRAWN_LAND'; attackerId: string; defenderId: string }
+  | { kind: 'TERRITORY'; attackerId: string; defenderId: string };
+
+/** A fleet's opening assault shakes the defenders and heartens the attackers. */
+function withNavalBonus(launch: BattleLaunch): BattleLaunch {
+  if (!launch.naval) return launch;
+  return {
+    ...launch,
+    setup: {
+      ...launch.setup,
+      attackers: launch.setup.attackers.map((force) => ({
+        ...force,
+        moraleBonus: (force.moraleBonus ?? 0) + 6,
+      })),
+      defenders: launch.setup.defenders.map((force) => ({
+        ...force,
+        moraleBonus: (force.moraleBonus ?? 0) - 12,
+      })),
+    },
+  };
+}
+
 interface SiegeRecord {
   castle: Castle;
   attackerId: string;
@@ -92,6 +140,7 @@ interface SiegeRecord {
     reinforcements: number;
     seed: string;
     scripted: boolean;
+    decidedInField: boolean;
   };
   deltas: Record<string, Partial<EmpireEconomy>>;
 }
@@ -192,9 +241,29 @@ export default function App() {
   );
   const [siegeLaunch, setSiegeLaunch] = useState<SiegeLaunch | null>(null);
   const [siegePreset, setSiegePreset] = useState<SiegePreset | null>(null);
-  const [warRoom, setWarRoom] = useState<{ attackerId: string | null } | null>(
-    null,
-  );
+  const [warRoom, setWarRoom] = useState<WarRoomRequest | null>(null);
+  const [warContext, setWarContext] = useState<WarContext | null>(null);
+  const [marchPlan, setMarchPlan] = useState<MarchPlan | null>(null);
+  const [navalLaunch, setNavalLaunch] = useState<BattleLaunch | null>(null);
+  const [instantBattle, setInstantBattle] = useState<{
+    launch: BattleLaunch;
+    battle: BattleState;
+  } | null>(null);
+  const [warDefeat, setWarDefeat] = useState<{
+    attackerId: string;
+    defenderId: string;
+    draw: boolean;
+  } | null>(null);
+  const [draftCoastal, setDraftCoastal] = useState(false);
+  const [draftCounter, setDraftCounter] = useState<{
+    claimantId: string;
+    victimId: string;
+  } | null>(null);
+  const counterDrawRef = useRef<{
+    claimantId: string;
+    victimId: string;
+  } | null>(null);
+  const [drawRequest, setDrawRequest] = useState(0);
   const [battleLaunch, setBattleLaunch] = useState<BattleLaunch | null>(null);
   const [warBusy, setWarBusy] = useState(false);
   const [warError, setWarError] = useState<string | null>(null);
@@ -250,17 +319,39 @@ export default function App() {
         : new Set<string>(),
     [snapshot, visibleYear],
   );
+  // Where each empire's army marches from: its capital while it still holds
+  // it, otherwise the middle of its lands.
   const empireCentroids = useMemo(() => {
     const result: Record<string, Position | null> = {};
     if (!snapshot || !reconstructedState) return result;
     for (const empire of snapshot.empires) {
-      result[empire.id] = empireCentroid(
-        empire.id,
+      result[empire.id] = empireSeat(
+        empire,
         territoriesForTimeline,
         reconstructedState.ownership,
       );
     }
     return result;
+  }, [reconstructedState, snapshot, territoriesForTimeline]);
+  const capitalMarkers = useMemo(() => {
+    if (!snapshot || !reconstructedState) return [];
+    return snapshot.empires.flatMap((empire) => {
+      const position = empireCapital(
+        empire,
+        territoriesForTimeline,
+        reconstructedState.ownership,
+      );
+      return position && reconstructedState.activeEmpireIds.includes(empire.id)
+        ? [
+            {
+              empireId: empire.id,
+              name: empire.name,
+              color: empire.color,
+              position,
+            },
+          ]
+        : [];
+    });
   }, [reconstructedState, snapshot, territoriesForTimeline]);
   const advanceYear = useCallback(() => {
     if (snapshot) stepForward(snapshot.world.endYear);
@@ -590,7 +681,118 @@ export default function App() {
       undefined,
       launch.year,
     );
-    if (ok) setBattleLaunch(null);
+    if (ok) {
+      setBattleLaunch(null);
+      setInstantBattle(null);
+      await afterBattle(battle);
+    }
+  };
+
+  const discardDraft = (): void => {
+    setDraftGeometry(null);
+    setDraftYear(null);
+    setDraftOverlapTerritoryIds([]);
+    counterDrawRef.current = null;
+    setDraftCounter(null);
+  };
+
+  /** What a finished war does to the land it was fought over. */
+  const afterBattle = async (battle: BattleState): Promise<void> => {
+    const context = warContext;
+    setWarContext(null);
+    if (!context) return;
+    const winner = battle.result?.winner;
+    if (context.kind === 'DRAWN_LAND') {
+      if (winner === 'A') {
+        await createDrawnConquest();
+      } else {
+        setWarDefeat({
+          attackerId: context.attackerId,
+          defenderId: context.defenderId,
+          draw: winner === 'DRAW',
+        });
+      }
+    } else if (winner === 'A') {
+      await confirmTerritoryConquest();
+    }
+  };
+
+  const proceedToBattle = (launch: BattleLaunch): void => {
+    if (launch.naval) setNavalLaunch(launch);
+    else setBattleLaunch(launch);
+  };
+
+  const handleWarStart = (request: WarStart): void => {
+    setWarRoom(null);
+    if (request.mode === 'MARCH') {
+      setMarchPlan(request.plan);
+    } else if (request.mode === 'INSTANT') {
+      const launch = request.launch;
+      setInstantBattle({
+        launch,
+        battle: autoResolveBattle(withNavalBonus(launch).setup),
+      });
+    } else {
+      proceedToBattle(request.launch);
+    }
+  };
+
+  /** Settles a drawn land by war: the winner decides who gets it. */
+  const openDrawnWar = (): void => {
+    if (!draftGeometry || !draftAttackerId) return;
+    const areaByOwner = new Map<string, number>();
+    for (const id of draftAffectedTerritoryIds) {
+      const ownerId = state.ownership[id];
+      const territory = territories.find((entry) => entry.id === id);
+      if (ownerId && territory) {
+        areaByOwner.set(
+          ownerId,
+          (areaByOwner.get(ownerId) ?? 0) + territory.areaSqKm,
+        );
+      }
+    }
+    const defenderId = [...areaByOwner.entries()].sort(
+      (a, b) => b[1] - a[1],
+    )[0]?.[0];
+    if (!defenderId) return;
+    const attacker = empires.find((empire) => empire.id === draftAttackerId);
+    const defender = empires.find((empire) => empire.id === defenderId);
+    setWarContext({
+      kind: 'DRAWN_LAND',
+      attackerId: draftAttackerId,
+      defenderId,
+    });
+    setWarRoom({
+      attackerId: draftAttackerId,
+      defenderId,
+      lock: true,
+      coastal: draftCoastal,
+      defaultPlace: geometryCentroid(draftGeometry),
+      note: `War decides this land. If ${attacker?.name ?? 'the attacker'} wins it takes the drawn land; if it loses, ${defender?.name ?? 'the defender'} either keeps its lands or takes some from ${attacker?.name ?? 'the attacker'}.`,
+    });
+  };
+
+  /** Settles the conquest of one existing territory by war. */
+  const openTerritoryWar = (): void => {
+    if (!selectedTerritory || !selectedOwner || !selectedAttacker) return;
+    setWarContext({
+      kind: 'TERRITORY',
+      attackerId: selectedAttacker.id,
+      defenderId: selectedOwner.id,
+    });
+    setWarRoom({
+      attackerId: selectedAttacker.id,
+      defenderId: selectedOwner.id,
+      lock: true,
+      defaultPlace: geometryCentroid(selectedTerritory.geometry),
+      note: `War decides ${selectedTerritory.name}: if ${selectedAttacker.name} wins the battle it conquers the territory.`,
+    });
+  };
+
+  const startCounterDraw = (claimantId: string, victimId: string): void => {
+    discardDraft();
+    counterDrawRef.current = { claimantId, victimId };
+    setDrawRequest((value) => value + 1);
   };
 
   const startScenario = async (scenario: Scenario): Promise<void> => {
@@ -709,6 +911,7 @@ export default function App() {
         reinforcements: finished.forces.length - 1,
         seed: finished.seed,
         scripted: finished.scripted,
+        decidedInField: finished.decidedInField,
       },
       deltas: siegeDeltas(launch, finished, calls),
     };
@@ -949,9 +1152,7 @@ export default function App() {
         return;
       }
       setTimelineYear(year);
-      setDraftGeometry(null);
-      setDraftYear(null);
-      setDraftOverlapTerritoryIds([]);
+      discardDraft();
       selectTerritory(result.territory.id);
       const conquest = result.events.find((event) => event.type === 'CONQUEST');
       const claimantName =
@@ -1026,6 +1227,8 @@ export default function App() {
               empires={empires}
               ownership={state.ownership}
               castles={castleViews}
+              capitals={capitalMarkers}
+              drawRequest={drawRequest}
               selectedCastleId={selectedCastleId}
               onSelectCastle={selectCastle}
               selectedTerritoryId={selectedTerritoryId}
@@ -1062,6 +1265,10 @@ export default function App() {
                     );
                   })
                   .map((territory) => territory.id);
+                // A shape that reaches into the sea has a coast to attack from.
+                setDraftCoastal(
+                  approxAreaSqKm(clipped) < approxAreaSqKm(geometry) * 0.97,
+                );
                 setDraftGeometry(clipped);
                 setDraftYear(year);
                 setDraftOverlapTerritoryIds(overlappingTerritoryIds);
@@ -1077,6 +1284,20 @@ export default function App() {
                 setDraftEmpireName('');
                 setDraftEmpireColor(generatedEmpireColor(empires.length));
                 setDrawnConquestError(null);
+                const counter = counterDrawRef.current;
+                if (counter) {
+                  // The victors of a war claim land back from the vanquished.
+                  const victim = empires.find(
+                    (empire) => empire.id === counter.victimId,
+                  );
+                  setDraftCounter(counter);
+                  setDraftAttackerId(counter.claimantId);
+                  setDraftCreateEmpire(false);
+                  setDraftOverlapPolicy('CONQUER');
+                  setDraftTerritoryName(
+                    `Lands taken from ${victim?.name ?? 'the vanquished'}`,
+                  );
+                }
               }}
             />
           </Suspense>
@@ -1102,11 +1323,7 @@ export default function App() {
                 <button
                   className="icon-button"
                   aria-label="Discard drawn territory"
-                  onClick={() => {
-                    setDraftGeometry(null);
-                    setDraftYear(null);
-                    setDraftOverlapTerritoryIds([]);
-                  }}
+                  onClick={discardDraft}
                   disabled={drawnConquestBusy}
                 >
                   ×
@@ -1141,7 +1358,27 @@ export default function App() {
                   discard it and draw again.
                 </p>
               ) : null}
-              <label className="empire-create-toggle">
+              {draftCounter ? (
+                <p className="war-context-note war-counter-note">
+                  The victors of the war take land back:{' '}
+                  {
+                    empires.find(
+                      (empire) => empire.id === draftCounter.claimantId,
+                    )?.name
+                  }{' '}
+                  claims this shape from{' '}
+                  {
+                    empires.find(
+                      (empire) => empire.id === draftCounter.victimId,
+                    )?.name
+                  }
+                  .
+                </p>
+              ) : null}
+              <label
+                className="empire-create-toggle"
+                hidden={draftCounter !== null}
+              >
                 <input
                   type="checkbox"
                   checked={draftCreateEmpire}
@@ -1245,7 +1482,7 @@ export default function App() {
                     onChange={(event) =>
                       setDraftAttackerId(event.currentTarget.value)
                     }
-                    disabled={drawnConquestBusy}
+                    disabled={drawnConquestBusy || draftCounter !== null}
                   >
                     <option value="">Choose the claiming empire</option>
                     {empires
@@ -1280,6 +1517,29 @@ export default function App() {
                       ? 'Create and conquer land'
                       : 'Create and claim land'}
               </button>
+              {!draftCreateEmpire &&
+              !draftCounter &&
+              draftAttackerId &&
+              draftOverlapPolicy === 'CONQUER' &&
+              draftAffectedTerritoryIds.length > 0 ? (
+                <div className="war-draft-option">
+                  <button
+                    className="button-secondary"
+                    disabled={drawnConquestBusy || draftYear !== year}
+                    onClick={openDrawnWar}
+                    title="Fight a war over this land instead of simply taking it."
+                  >
+                    Settle it by war (simulation)
+                  </button>
+                  <small className="muted-copy">
+                    Raise armies and fight the battle
+                    {draftCoastal
+                      ? ' (the coast can also be attacked from the sea)'
+                      : ''}
+                    . The winner decides who owns the drawn land.
+                  </small>
+                </div>
+              ) : null}
               {drawnConquestError ? (
                 <p className="action-error" role="alert">
                   {drawnConquestError}
@@ -1358,6 +1618,25 @@ export default function App() {
                     besiegeFeedback?.castleId === selectedCastleView.castle.id
                       ? besiegeFeedback.text
                       : null
+                  }
+                  onInstantCapture={(attackerId) =>
+                    void captureCastle({
+                      castle: selectedCastleView.castle,
+                      attackerId,
+                      holderId: selectedCastleView.control.empireId,
+                      year,
+                      outcome: 'FALLEN',
+                      siege: {
+                        soldiers: 0,
+                        cannons: 0,
+                        weeks: 0,
+                        reinforcements: 0,
+                        seed: 'instant',
+                        scripted: true,
+                        decidedInField: false,
+                      },
+                      deltas: {},
+                    })
                   }
                   onLaySiege={(launch) => {
                     setBesiegeError(null);
@@ -1459,13 +1738,25 @@ export default function App() {
                       </div>
                     </>
                   ) : (
-                    <button
-                      className="button-primary"
-                      disabled={!selectedAttacker || conquestBusy}
-                      onClick={() => setConfirmingConquest(true)}
-                    >
-                      {selectedOwner ? 'Prepare conquest' : 'Prepare claim'}
-                    </button>
+                    <>
+                      <button
+                        className="button-primary"
+                        disabled={!selectedAttacker || conquestBusy}
+                        onClick={() => setConfirmingConquest(true)}
+                      >
+                        {selectedOwner ? 'Prepare conquest' : 'Prepare claim'}
+                      </button>
+                      {selectedOwner ? (
+                        <button
+                          className="button-secondary"
+                          disabled={!selectedAttacker || conquestBusy}
+                          onClick={openTerritoryWar}
+                          title="Raise armies and decide this conquest in battle."
+                        >
+                          Settle it by war
+                        </button>
+                      ) : null}
+                    </>
                   )}
                   {conquestError ? (
                     <p className="action-error" role="alert">
@@ -1770,17 +2061,94 @@ export default function App() {
           centroids={empireCentroids}
           year={year}
           initialAttackerId={warRoom.attackerId}
-          onClose={() => setWarRoom(null)}
-          onStart={(launch) => {
+          initialDefenderId={warRoom.defenderId ?? null}
+          lockLeads={warRoom.lock ?? false}
+          defaultPlace={warRoom.defaultPlace ?? null}
+          coastal={warRoom.coastal ?? false}
+          note={warRoom.note ?? null}
+          onClose={() => {
             setWarRoom(null);
-            setBattleLaunch(launch);
+            setWarContext(null);
+          }}
+          onStart={handleWarStart}
+        />
+      ) : null}
+      {marchPlan ? (
+        <Suspense fallback={null}>
+          <MarchScene
+            plan={marchPlan}
+            onCancel={() => {
+              setMarchPlan(null);
+              setWarContext(null);
+            }}
+            onDone={(launch) => {
+              setMarchPlan(null);
+              proceedToBattle(launch);
+            }}
+          />
+        </Suspense>
+      ) : null}
+      {navalLaunch ? (
+        <NavalScene
+          attackerName={navalLaunch.setup.attackers[0]?.name ?? 'The attackers'}
+          attackerColor={navalLaunch.setup.attackers[0]?.color ?? '#c9c6b4'}
+          defenderName={navalLaunch.setup.defenders[0]?.name ?? 'the defenders'}
+          ships={Math.round(
+            navalLaunch.setup.attackers.reduce(
+              (sum, force) => sum + force.soldiers,
+              0,
+            ) / 11,
+          )}
+          onDone={() => {
+            const launch = navalLaunch;
+            setNavalLaunch(null);
+            setBattleLaunch(withNavalBonus(launch));
+          }}
+        />
+      ) : null}
+      {instantBattle ? (
+        <BattleSummary
+          launch={instantBattle.launch}
+          battle={instantBattle.battle}
+          busy={warBusy}
+          onDiscard={() => {
+            setInstantBattle(null);
+            setWarContext(null);
+          }}
+          onRecord={() =>
+            void recordBattle(instantBattle.launch, instantBattle.battle)
+          }
+        />
+      ) : null}
+      {warDefeat ? (
+        <WarDefeatDialog
+          attackerName={
+            empires.find((empire) => empire.id === warDefeat.attackerId)
+              ?.name ?? 'The attackers'
+          }
+          defenderName={
+            empires.find((empire) => empire.id === warDefeat.defenderId)
+              ?.name ?? 'the defenders'
+          }
+          draw={warDefeat.draw}
+          onKeep={() => {
+            setWarDefeat(null);
+            discardDraft();
+          }}
+          onCounter={() => {
+            const defeat = warDefeat;
+            setWarDefeat(null);
+            startCounterDraw(defeat.defenderId, defeat.attackerId);
           }}
         />
       ) : null}
       {battleLaunch ? (
         <BattleScene
           launch={battleLaunch}
-          onDiscard={() => setBattleLaunch(null)}
+          onDiscard={() => {
+            setBattleLaunch(null);
+            setWarContext(null);
+          }}
           onRecord={(battle) => void recordBattle(battleLaunch, battle)}
         />
       ) : null}

@@ -26,7 +26,34 @@ export interface BattleLaunch {
   setup: BattleSetup;
   participants: BattleParticipant[];
   year: number;
+  /** The attackers also assault from the sea before the land battle. */
+  naval?: boolean;
+  /** Where the battle is fought, if the player chose the spot on the map. */
+  place?: Position | null;
 }
+
+export interface MarchArmy {
+  empireId: string;
+  name: string;
+  color: string;
+  side: SideId;
+  /** The capital (or middle of the lands) the army marches from. */
+  from: Position | null;
+}
+
+/** Lets the player pick a battlefield on the map and watch the armies march. */
+export interface MarchPlan {
+  year: number;
+  armies: MarchArmy[];
+  defaultPlace: Position | null;
+  naval: boolean;
+  /** Rebuilds the armies for a chosen place (march distances change). */
+  makeLaunch: (place: Position) => BattleLaunch;
+}
+
+export type WarStart =
+  | { mode: 'DIRECT' | 'INSTANT'; launch: BattleLaunch }
+  | { mode: 'MARCH'; plan: MarchPlan };
 
 interface WarRoomProps {
   /** Empires that exist in the viewed year. */
@@ -36,8 +63,16 @@ interface WarRoomProps {
   centroids: Readonly<Record<string, Position | null>>;
   year: number;
   initialAttackerId: string | null;
+  /** Pre-selects (and locks) the defender, for wars that settle a drawn land. */
+  initialDefenderId?: string | null;
+  lockLeads?: boolean;
+  /** Where the fight is likely to be (e.g. inside a drawn land). */
+  defaultPlace?: Position | null;
+  /** Ships the attackers' way in from the sea (the coast was detected). */
+  coastal?: boolean;
+  note?: string | null;
   onClose: () => void;
-  onStart: (launch: BattleLaunch) => void;
+  onStart: (request: WarStart) => void;
 }
 
 interface Plan {
@@ -73,13 +108,19 @@ export function WarRoom({
   centroids,
   year,
   initialAttackerId,
+  initialDefenderId = null,
+  lockLeads = false,
+  defaultPlace = null,
+  coastal = false,
+  note = null,
   onClose,
   onStart,
 }: WarRoomProps) {
   const [leads, setLeads] = useState<Record<SideId, string>>({
     A: initialAttackerId ?? '',
-    B: '',
+    B: initialDefenderId ?? '',
   });
+  const [naval, setNaval] = useState(coastal);
   const [joined, setJoined] = useState<Record<SideId, string[]>>({
     A: [],
     B: [],
@@ -90,7 +131,6 @@ export function WarRoom({
     () => new Map(empires.map((empire) => [empire.id, empire])),
     [empires],
   );
-  const battlefield = leads.B ? (centroids[leads.B] ?? null) : null;
 
   const planOf = (empireId: string): Plan =>
     plans[empireId] ?? defaultPlan(economies[empireId]!);
@@ -101,7 +141,9 @@ export function WarRoom({
   const participantIds = (side: SideId): string[] =>
     leads[side] ? [leads[side], ...joined[side]] : [];
 
-  const buildParticipants = (): BattleParticipant[] =>
+  const buildParticipants = (
+    battlefield: Position | null,
+  ): BattleParticipant[] =>
     (['A', 'B'] as const).flatMap((side) =>
       participantIds(side).flatMap((empireId) => {
         const empire = empireById.get(empireId);
@@ -131,7 +173,8 @@ export function WarRoom({
       }),
     );
 
-  const participants = buildParticipants();
+  const defenderSeat = leads.B ? (centroids[leads.B] ?? null) : null;
+  const participants = buildParticipants(defenderSeat);
   const ready =
     leads.A !== '' &&
     leads.B !== '' &&
@@ -142,8 +185,8 @@ export function WarRoom({
       ),
     );
 
-  const start = (): void => {
-    if (!ready) return;
+  const launchFor = (place: Position | null): BattleLaunch => {
+    const people = place ? buildParticipants(place) : participants;
     const toSpec = (entry: BattleParticipant): ForceSpec => {
       const plan = planOf(entry.empireId);
       return {
@@ -161,17 +204,40 @@ export function WarRoom({
         condition: entry.assessment.condition,
       };
     };
-    onStart({
+    return {
       year,
-      participants,
+      participants: people,
+      naval,
+      place,
       setup: {
-        attackers: participants
-          .filter((entry) => entry.side === 'A')
-          .map(toSpec),
-        defenders: participants
-          .filter((entry) => entry.side === 'B')
-          .map(toSpec),
+        attackers: people.filter((entry) => entry.side === 'A').map(toSpec),
+        defenders: people.filter((entry) => entry.side === 'B').map(toSpec),
         seed: Math.random().toString(36).slice(2, 12),
+      },
+    };
+  };
+
+  const start = (mode: 'DIRECT' | 'INSTANT'): void => {
+    if (!ready) return;
+    onStart({ mode, launch: launchFor(null) });
+  };
+
+  const march = (): void => {
+    if (!ready) return;
+    onStart({
+      mode: 'MARCH',
+      plan: {
+        year,
+        naval,
+        defaultPlace: defaultPlace ?? defenderSeat,
+        armies: participants.map((entry) => ({
+          empireId: entry.empireId,
+          name: entry.name,
+          color: entry.color,
+          side: entry.side,
+          from: centroids[entry.empireId] ?? null,
+        })),
+        makeLaunch: (place) => launchFor(place),
       },
     });
   };
@@ -201,6 +267,7 @@ export function WarRoom({
           </span>
           <select
             value={lead}
+            disabled={lockLeads}
             onChange={(event) => {
               setLeads({ ...leads, [side]: event.currentTarget.value });
               setJoined({ ...joined, [side]: [] });
@@ -432,16 +499,46 @@ export function WarRoom({
           granaries. A poor or overstretched empire sends hungry, unpaid troops
           who fight badly, however many they are.
         </p>
+        {note ? <p className="war-context-note">{note}</p> : null}
         <div className="warroom-columns">
           {sideColumn('A')}
           {sideColumn('B')}
         </div>
+        <label className="war-allies war-king">
+          <input
+            type="checkbox"
+            checked={naval}
+            onChange={(event) => setNaval(event.currentTarget.checked)}
+          />
+          Also assault from the sea: a fleet bombards the coast and lands troops
+          before the battle on land{coastal ? ' (the coast was detected)' : ''}
+        </label>
         <div className="siege-actions">
           <button className="button-secondary" onClick={onClose}>
             Cancel
           </button>
-          <button className="button-primary" disabled={!ready} onClick={start}>
+          <button
+            className="button-secondary"
+            disabled={!ready}
+            onClick={() => start('INSTANT')}
+            title="No scenes: fight the whole battle at once and see the result."
+          >
+            Resolve instantly
+          </button>
+          <button
+            className="button-primary"
+            disabled={!ready}
+            onClick={() => start('DIRECT')}
+          >
             March to battle
+          </button>
+          <button
+            className="button-primary"
+            disabled={!ready}
+            onClick={march}
+            title="Pick the battlefield on the map and watch both armies march there from their capitals."
+          >
+            March to battle with simulation
           </button>
         </div>
       </div>

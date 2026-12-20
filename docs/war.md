@@ -32,3 +32,18 @@ Balance is covered by tests: equal armies are roughly fair, bigger armies, bette
 ## Kings
 
 Each empire in a battle can bring its **king** (a checkbox in the war room; on by default) with a royal guard of 1,200 elite men, shown with a crown and the empire's standard. Soldiers fight harder in sight of their king. If a lead king is **slain** the battle ends (`KING_SLAIN`) and his host dissolves in panic; an allied king's death shakes his own army. Kings stay behind the line unless you order otherwise: **The king leads the attack**, **holds back** or **withdraws**. You choose which blocks stand with him: select blocks, then **Guard the king** (stay beside him and defend him) or **Escort the king into battle** (ride with him wherever he attacks). Right-click your own king with blocks selected to guard him (Shift-right-click to escort). The AI pulls its king back and rallies guards when the enemy nears.
+
+## Capitals
+
+When an empire is founded its capital is placed at a random spot **inside** its founding lands (`randomPointInGeometry`, stored as `Empire.capital`) and drawn as a star on the map. Armies march from the capital while the empire still holds it, otherwise from the middle of its lands (`empireSeat`); that distance feeds the mobilization cost and the army's condition.
+
+## War room modes
+
+- **Resolve instantly:** both armies are commanded by the AI and you get the result (`autoResolveBattle`).
+- **March to battle:** straight into the battle scene on the defender's soil.
+- **March to battle with simulation:** pick the exact battlefield on a map; each army's distance, cost and condition are recomputed for that place, then both armies march from their capitals across the map (28 km a day) and meet at the field.
+- **Naval assault:** tick "Also assault from the sea" (pre-ticked when a drawn land has a coast). An automated scene shows the fleet sailing in, bombarding the sea walls and landing troops before the land battle; the attackers start with higher morale and the defenders shaken.
+
+## Wars over land
+
+When you draw land that overlaps another empire's, choosing **Conquer overlapping land** with an existing claiming empire offers **Settle it by war (simulation)**. The war room opens with the attacker and the most-affected defender locked in. If the attackers win, the drawn land is claimed as usual. If they lose, you choose: the defenders **keep their lands** (nothing changes) or the defenders **take land from the attackers**: you draw the lands that change hands and they are conquered for the defenders. A single territory conquest can also be "Settled by war".

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { findCastle } from './castles.js';
 import {
+  applyFieldBattle,
   assaultChance,
   callReinforcements,
   chooseAttackerAction,
@@ -8,6 +9,8 @@ import {
   createSiege,
   decreeSiege,
   estimateSiegeOdds,
+  fieldBattleSides,
+  gunPower,
   playRound,
   reinforcementDelay,
   siegeForceOutcomes,
@@ -153,22 +156,30 @@ describe('supplies and relief', () => {
 });
 
 describe('odds and the AI', () => {
-  it('rewards guns and men', () => {
+  it('rewards guns, men and supplies, and cannon alone is not enough', () => {
     const strong = estimateSiegeOdds(
       setup({ castle: smallCastle, forces: [force(60, 20)] }),
     );
-    const weak = estimateSiegeOdds(
-      setup({ castle: citadel, forces: [force(8, 2)] }),
-    );
     expect(strong).toBeGreaterThan(0.85);
-    expect(weak).toBeLessThan(0.25);
-    const some = estimateSiegeOdds(
-      setup({ castle: citadel, forces: [force(30, 8)] }),
+    const guns = estimateSiegeOdds(
+      setup({ castle: citadel, forces: [force(60, 30)] }),
     );
-    const more = estimateSiegeOdds(
-      setup({ castle: citadel, forces: [force(30, 16)] }),
+    const fewGuns = estimateSiegeOdds(
+      setup({ castle: citadel, forces: [force(60, 4)] }),
     );
-    expect(more).toBeGreaterThanOrEqual(some);
+    expect(guns).toBeGreaterThan(fewGuns);
+    // A mighty battery with almost no food to wait on a strong castle fails.
+    const hungry = estimateSiegeOdds(
+      setup({ castle: citadel, forces: [force(60, 12, { supply: 4 })] }),
+    );
+    expect(hungry).toBeLessThan(0.15);
+    const sick = estimateSiegeOdds(
+      setup({ castle: citadel, forces: [force(60, 12, { condition: 20 })] }),
+    );
+    const healthy = estimateSiegeOdds(
+      setup({ castle: citadel, forces: [force(60, 12, { condition: 90 })] }),
+    );
+    expect(healthy).toBeGreaterThanOrEqual(sick);
   });
 
   it('plays a sensible turn for the besieger and the garrison', () => {
@@ -189,5 +200,119 @@ describe('odds and the AI', () => {
       }
       expect(state.outcome).not.toBeNull();
     }
+  });
+});
+
+describe('food, water, health and weather', () => {
+  it('a blockade drains the castle faster than a bombardment does', () => {
+    const a = createSiege(setup({ castle: citadel, seed: 'w' }));
+    const b = createSiege(setup({ castle: citadel, seed: 'w' }));
+    for (let i = 0; i < 4; i += 1) {
+      playRound(a, 'BLOCKADE', 'FIGHT');
+      playRound(b, 'BOMBARD', 'FIGHT');
+    }
+    expect(a.garrisonFood).toBeLessThan(b.garrisonFood);
+    expect(a.garrisonWater).toBeLessThan(b.garrisonWater);
+  });
+
+  it('starves out a castle when the besiegers can outwait it', () => {
+    const state = createSiege(
+      setup({ castle: smallCastle, forces: [force(20, 0, { supply: 40 })] }),
+    );
+    for (let i = 0; i < 40 && !state.outcome; i += 1) {
+      const defender = chooseDefenderAction(state);
+      playRound(
+        state,
+        defender === 'OPEN_BATTLE'
+          ? 'BLOCKADE'
+          : chooseAttackerAction(state, defender),
+        defender,
+      );
+    }
+    expect(['SURRENDERED', 'PEACE', 'FALLEN']).toContain(state.outcome);
+  });
+
+  it('thirst and hunger wreck the health of those inside', () => {
+    const state = createSiege(setup({ castle: smallCastle }));
+    state.garrisonWater = 0;
+    state.garrisonFood = 0;
+    const health = state.garrisonHealth;
+    playRound(state, 'HOLD', 'FIGHT');
+    expect(state.garrisonHealth).toBeLessThan(health - 5);
+    expect(state.citizensDead).toBeGreaterThan(0);
+  });
+
+  it('rain and storms spoil the guns', () => {
+    const state = createSiege(setup({ castle: citadel }));
+    expect(gunPower(state, 'RAIN')).toBeLessThan(gunPower(state, 'CLEAR'));
+    expect(gunPower(state, 'STORM')).toBeLessThan(gunPower(state, 'RAIN'));
+  });
+
+  it('rolls weather that suits the season', () => {
+    const state = createSiege(setup({ castle: citadel, seed: 'sea' }));
+    state.startSeason = 3; // winter
+    const seen = new Set<string>();
+    for (let i = 0; i < 12; i += 1) {
+      playRound(state, 'HOLD', 'FIGHT');
+      seen.add(state.weather);
+    }
+    expect(seen.has('HEAT')).toBe(false);
+    expect(
+      [...seen].some((weather) => weather === 'SNOW' || weather === 'STORM'),
+    ).toBe(true);
+  });
+
+  it('the garrison raises the white flag to save lives when the town is dying', () => {
+    const state = createSiege(setup({ castle: citadel }));
+    state.round = 4;
+    state.citizensDead = Math.round(state.citizensStart * 0.3);
+    expect(chooseDefenderAction(state)).toBe('WHITE_FLAG');
+  });
+});
+
+describe('open battle', () => {
+  it('opens a field battle only when the challenge is accepted', () => {
+    const accepted = createSiege(setup({ castle: smallCastle }));
+    const report = playRound(accepted, 'ACCEPT_BATTLE', 'OPEN_BATTLE');
+    expect(report.fieldBattle).toBe(true);
+    expect(accepted.outcome).toBeNull();
+    const refused = createSiege(setup({ castle: smallCastle }));
+    expect(playRound(refused, 'BOMBARD', 'OPEN_BATTLE').fieldBattle).toBe(
+      false,
+    );
+  });
+
+  it('captures the castle if the garrison loses in the field, and breaks the siege if it wins', () => {
+    const lost = createSiege(setup({ castle: smallCastle }));
+    applyFieldBattle(lost, {
+      winner: 'ATTACKERS',
+      attackerDead: 3000,
+      garrisonDead: 2000,
+      cannonsLost: 1,
+    });
+    expect(lost.outcome).toBe('FALLEN');
+    expect(lost.decidedInField).toBe(true);
+    expect(lost.attackerDead).toBe(3000);
+
+    const won = createSiege(setup({ castle: smallCastle }));
+    applyFieldBattle(won, {
+      winner: 'GARRISON',
+      attackerDead: 9000,
+      garrisonDead: 500,
+      cannonsLost: 0,
+    });
+    expect(won.outcome).toBe('HELD');
+
+    const draw = createSiege(setup({ castle: smallCastle }));
+    applyFieldBattle(draw, {
+      winner: 'DRAW',
+      attackerDead: 500,
+      garrisonDead: 500,
+      cannonsLost: 0,
+    });
+    expect(draw.outcome).toBeNull();
+    const sides = fieldBattleSides(draw);
+    expect(sides.garrisonSoldiers).toBeGreaterThan(0);
+    expect(sides.garrisonCannons).toBeGreaterThan(0);
   });
 });

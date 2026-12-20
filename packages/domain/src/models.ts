@@ -52,6 +52,8 @@ export interface Empire {
   color: string;
   flagUrl: string | null;
   capitalTerritoryId: string | null;
+  /** Where the capital stands (inside the empire's founding lands). */
+  capital?: Position | null;
 }
 
 export type Position = [longitude: number, latitude: number];

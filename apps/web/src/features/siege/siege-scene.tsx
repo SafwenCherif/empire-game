@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  applyFieldBattle,
   assaultChance,
   assessMobilization,
   callReinforcements,
@@ -7,15 +8,22 @@ import {
   chooseDefenderAction,
   createSiege,
   decreeSiege,
+  fieldBattleSides,
+  forceOutcomes,
   playRound,
   reinforcementDelay,
+  seasonAt,
   siegeForceOutcomes,
   supplyWeeks,
   type AttackerAction,
+  type BattleState,
   type DefenderAction,
+  type ForceSpec,
   type SiegeRoundReport,
   type SiegeState,
 } from '@empire/domain';
+import BattleScene from '../war/battle-scene.js';
+import type { BattleLaunch } from '../war/war-room.js';
 import {
   Camp,
   CastleArt,
@@ -25,7 +33,8 @@ import {
   TurnFx,
   VIEW_H,
   VIEW_W,
-  skyFor,
+  WeatherFx,
+  skyAt,
 } from './siege-art.js';
 import { TIER_LABELS } from './siege-labels.js';
 import type { ReinforcementCall, SiegeLaunch } from './siege-types.js';
@@ -44,11 +53,17 @@ interface View {
   garrisonMen: number;
   garrisonMorale: number;
   garrisonFood: number;
+  garrisonWater: number;
+  waterCapacity: number;
+  garrisonHealth: number;
+  citizens: number;
   attackerMen: number;
+  attackerCondition: number;
   cannons: number;
   ammo: number;
   attackerMorale: number;
   supply: number;
+  weather: string;
   outcome: SiegeState['outcome'];
   pending: {
     name: string;
@@ -65,12 +80,18 @@ function snapshot(state: SiegeState): View {
     wall: Math.round(state.wall),
     garrisonMen: state.garrisonMen,
     garrisonMorale: Math.round(state.garrisonMorale),
-    garrisonFood: state.garrisonFood,
+    garrisonFood: Math.round(state.garrisonFood * 10) / 10,
+    garrisonWater: Math.round(state.garrisonWater * 10) / 10,
+    waterCapacity: state.waterCapacity,
+    garrisonHealth: Math.round(state.garrisonHealth),
+    citizens: state.citizens,
     attackerMen: state.attackerMen,
+    attackerCondition: Math.round(state.attackerCondition),
     cannons: state.cannons,
     ammo: Math.round(state.ammo),
     attackerMorale: Math.round(state.attackerMorale),
-    supply: state.supply,
+    supply: Math.round(state.supply * 10) / 10,
+    weather: state.weather,
     outcome: state.outcome,
     pending: state.pending.map((entry) => ({
       name: entry.force.name,
@@ -86,18 +107,42 @@ const reducedMotion = (): boolean =>
   typeof window !== 'undefined' &&
   window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
 
+/** A full day and night passes in this many seconds of real time. */
+const DAY_SECONDS = 34;
+/** Each siege week also moves the clock on. */
+const WEEK_CLOCK = 0.32;
+
 const DEFENDER_LABELS: Record<DefenderAction, string> = {
   FIGHT: 'Hold the walls',
   REPAIR: 'Repair the wall',
   SORTIE: 'Sally out',
   CALL_RELIEF: 'Call for relief',
+  OPEN_BATTLE: 'Challenge them to open battle',
   WHITE_FLAG: 'Raise the white flag',
 };
+
+const WEATHER_LABELS: Record<string, string> = {
+  CLEAR: 'Clear',
+  RAIN: 'Rain',
+  STORM: 'Storm',
+  SNOW: 'Snow',
+  HEAT: 'Heat',
+};
+
+const SEASON_LABELS = {
+  SPRING: 'Spring',
+  SUMMER: 'Summer',
+  AUTUMN: 'Autumn',
+  WINTER: 'Winter',
+} as const;
 
 const OUTCOME_TEXT = {
   FALLEN: {
     title: 'The castle falls',
-    line: (attacker: string, castle: string) => `${attacker} storms ${castle}.`,
+    line: (attacker: string, castle: string, field: boolean) =>
+      field
+        ? `${castle}'s garrison is beaten in the open field and ${attacker} takes the castle.`
+        : `${attacker} storms ${castle}.`,
   },
   SURRENDERED: {
     title: 'The garrison surrenders',
@@ -127,7 +172,7 @@ function Meter({
   value: number;
   max?: number;
   text: string;
-  tone: 'wall' | 'morale' | 'ammo' | 'food';
+  tone: 'wall' | 'morale' | 'ammo' | 'food' | 'water' | 'health';
 }) {
   const percent = Math.max(0, Math.min(100, (value / max) * 100));
   return (
@@ -172,8 +217,21 @@ export default function SiegeScene({
   const [callSoldiers, setCallSoldiers] = useState(20);
   const [callCannons, setCallCannons] = useState(4);
   const [callError, setCallError] = useState<string | null>(null);
+  const [fieldBattle, setFieldBattle] = useState<BattleLaunch | null>(null);
   const [, setLogTick] = useState(0);
   const timers = useRef<number[]>([]);
+
+  // The sun and moon follow a clock that runs on its own and jumps ahead each week.
+  const [clock, setClock] = useState(() => {
+    const first = (state.startSeason * 0.07 + 0.23) % 1;
+    return first;
+  });
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      setClock((value) => (value + 0.1 / DAY_SECONDS) % 1);
+    }, 100);
+    return () => window.clearInterval(interval);
+  }, []);
 
   useEffect(
     () => () => {
@@ -185,17 +243,84 @@ export default function SiegeScene({
   const attackerHuman = command === 'A' || command === 'BOTH';
   const defenderHuman = command === 'B' || command === 'BOTH';
   const defenderIntent: DefenderAction = defenderHuman ? defChoice : aiDefender;
-  const done = view.outcome !== null && !busy;
-  const whiteFlagUp =
-    !view.outcome &&
-    !busy &&
-    defenderIntent === 'WHITE_FLAG' &&
-    state.round >= 0;
+  const done = view.outcome !== null && !busy && fieldBattle === null;
+  const idle = !view.outcome && !busy;
+  const whiteFlagUp = idle && defenderIntent === 'WHITE_FLAG';
+  const battleOffered = idle && defenderIntent === 'OPEN_BATTLE';
 
   const attackerName = launch.attacker.name;
   const defenderName = launch.holder.name ?? 'the garrison';
   const defenderColor = launch.holder.color ?? '#8a8672';
-  const sky = skyFor(view.round);
+  const sky = skyAt(clock, view.weather);
+  const season = seasonAt(state, view.round);
+
+  const buildFieldBattle = (): BattleLaunch => {
+    const sides = fieldBattleSides(state);
+    const totalSoldiers =
+      state.forces.reduce((sum, force) => sum + force.soldiers, 0) || 1;
+    const attackers: ForceSpec[] = state.forces.map((force) => ({
+      empireId: force.empireId,
+      name: force.name,
+      color: force.color,
+      soldiers: Math.max(
+        1,
+        Math.round((sides.attackerSoldiers * force.soldiers) / totalSoldiers),
+      ),
+      cavalryShare: 0.15,
+      archerShare: 0.15,
+      cannons: Math.round(
+        (sides.attackerCannons * force.soldiers) / totalSoldiers,
+      ),
+      condition: sides.attackerCondition,
+      king: true,
+    }));
+    const defenders: ForceSpec[] = [
+      {
+        empireId: launch.holder.empireId ?? 'garrison',
+        name: launch.holder.name ?? 'The garrison',
+        color: defenderColor,
+        soldiers: sides.garrisonSoldiers,
+        cavalryShare: 0.1,
+        archerShare: 0.25,
+        cannons: sides.garrisonCannons,
+        condition: sides.garrisonCondition,
+        king: false,
+      },
+    ];
+    return {
+      year: launch.year,
+      participants: [],
+      setup: {
+        attackers,
+        defenders,
+        seed: `${state.seed}-field-${state.round}`,
+      },
+    };
+  };
+
+  const finishFieldBattle = (battle: BattleState): void => {
+    const result = battle.result;
+    const outcomes = forceOutcomes(battle);
+    const sum = (side: 'A' | 'B', key: 'deadMen' | 'lostCannons'): number =>
+      outcomes
+        .filter((entry) => entry.side === side)
+        .reduce((total, entry) => total + entry[key], 0);
+    applyFieldBattle(state, {
+      winner:
+        result?.winner === 'A'
+          ? 'ATTACKERS'
+          : result?.winner === 'B'
+            ? 'GARRISON'
+            : 'DRAW',
+      attackerDead: sum('A', 'deadMen'),
+      garrisonDead: sum('B', 'deadMen'),
+      cannonsLost: sum('A', 'lostCannons'),
+    });
+    setFieldBattle(null);
+    setView(snapshot(state));
+    if (!state.outcome) setAiDefender(chooseDefenderAction(state));
+    setLogTick((value) => value + 1);
+  };
 
   const act = (
     attackerAction: AttackerAction,
@@ -207,12 +332,17 @@ export default function SiegeScene({
     setTurnKey((value) => value + 1);
     setBusy(true);
     setReinforceOpen(false);
+    setClock((value) => (value + WEEK_CLOCK) % 1);
     timers.current.push(
       window.setTimeout(() => setView(snapshot(state)), impactMs),
       window.setTimeout(() => {
         setBusy(false);
         setDefChoice('FIGHT');
-        if (!state.outcome) setAiDefender(chooseDefenderAction(state));
+        if (result.fieldBattle) {
+          setFieldBattle(buildFieldBattle());
+        } else if (!state.outcome) {
+          setAiDefender(chooseDefenderAction(state));
+        }
         setLogTick((value) => value + 1);
       }, turnMs),
     );
@@ -236,13 +366,13 @@ export default function SiegeScene({
   const playAiWeekRef = useRef(playAiWeek);
   playAiWeekRef.current = playAiWeek;
   useEffect(() => {
-    if (!auto || busy || view.outcome) return;
+    if (!auto || busy || view.outcome || fieldBattle) return;
     const timer = window.setTimeout(
       () => playAiWeekRef.current(),
       quick ? 100 : 700,
     );
     return () => window.clearTimeout(timer);
-  }, [auto, busy, view.outcome, quick]);
+  }, [auto, busy, view.outcome, fieldBattle, quick]);
 
   useEffect(() => {
     if (view.outcome) setAuto(false);
@@ -343,14 +473,20 @@ export default function SiegeScene({
   const lastLog = state.log[state.log.length - 1]?.text ?? '';
   const narration =
     view.outcome && !busy
-      ? OUTCOME_TEXT[view.outcome].line(attackerName, launch.castle.name)
+      ? OUTCOME_TEXT[view.outcome].line(
+          attackerName,
+          launch.castle.name,
+          state.decidedInField,
+        )
       : busy && report
         ? report.notes.join(' ')
         : whiteFlagUp
-          ? 'A white flag is raised over the walls! The garrison begs for terms.'
-          : report
-            ? report.notes.join(' ')
-            : lastLog;
+          ? 'A white flag is raised over the walls! The garrison begs for terms to spare the people inside.'
+          : battleOffered
+            ? 'The gates open and a herald rides out: the garrison challenges you to battle in the open field.'
+            : report
+              ? report.notes.join(' ')
+              : lastLog;
 
   const captured =
     view.outcome === 'FALLEN' ||
@@ -362,6 +498,7 @@ export default function SiegeScene({
     view.outcome === 'PEACE';
   const chance = Math.round(assaultChance(state) * 100);
   const outcomes = view.outcome ? siegeForceOutcomes(state) : [];
+  const scheduleNight = sky.night;
 
   return (
     <div
@@ -375,7 +512,9 @@ export default function SiegeScene({
           <div>
             <span className="panel-kicker">
               SIEGE / {TIER_LABELS[launch.castle.tier].toUpperCase()} / WEEK{' '}
-              {view.round + (view.outcome ? 0 : 1)}
+              {view.round + (view.outcome ? 0 : 1)} /{' '}
+              {SEASON_LABELS[season].toUpperCase()} /{' '}
+              {(WEATHER_LABELS[view.weather] ?? view.weather).toUpperCase()}
             </span>
             <h2>{launch.castle.name}</h2>
           </div>
@@ -394,11 +533,11 @@ export default function SiegeScene({
             aria-label="Animated siege scene"
             style={{
               ['--sg2-stone' as string]:
-                sky.night > 0.6 ? '#6c6a70' : '#9a9482',
+                scheduleNight > 0.6 ? '#6c6a70' : '#9a9482',
             }}
           >
             <SiegeDefs />
-            <Sky palette={sky} />
+            <Sky palette={sky} weather={view.weather} />
             <Landscape night={sky.night} />
             <CastleArt
               castle={launch.castle}
@@ -437,10 +576,11 @@ export default function SiegeScene({
                 width={VIEW_W}
                 height={VIEW_H}
                 fill="#050a1c"
-                opacity={sky.night * 0.28}
+                opacity={sky.night * 0.3}
                 pointerEvents="none"
               />
             ) : null}
+            <WeatherFx weather={view.weather} />
           </svg>
 
           {done && view.outcome ? (
@@ -452,6 +592,7 @@ export default function SiegeScene({
                 {OUTCOME_TEXT[view.outcome].line(
                   attackerName,
                   launch.castle.name,
+                  state.decidedInField,
                 )}
                 {state.scripted ? ' (by decree)' : ''}
               </span>
@@ -467,7 +608,7 @@ export default function SiegeScene({
                   <tr>
                     <td>{defenderName}</td>
                     <td>{(state.garrisonDead / 1000).toFixed(1)}k lost</td>
-                    <td />
+                    <td>{(state.citizensDead / 1000).toFixed(1)}k townsfolk</td>
                   </tr>
                 </tbody>
               </table>
@@ -504,17 +645,36 @@ export default function SiegeScene({
             tone="morale"
           />
           <Meter
-            label="FOOD"
+            label="HEALTH IN"
+            value={view.garrisonHealth}
+            text={`${view.garrisonHealth}% · ${(view.citizens / 1000).toFixed(1)}k townsfolk`}
+            tone="health"
+          />
+          <Meter
+            label="FOOD IN"
             value={Math.max(0, view.garrisonFood)}
-            max={22}
-            text={`${Math.max(0, view.garrisonFood)} wk in castle`}
+            max={24}
+            text={`${Math.max(0, Math.round(view.garrisonFood))} wk`}
             tone="food"
+          />
+          <Meter
+            label="WATER IN"
+            value={Math.max(0, view.garrisonWater)}
+            max={Math.max(1, view.waterCapacity)}
+            text={`${Math.max(0, Math.round(view.garrisonWater))} wk`}
+            tone="water"
           />
           <Meter
             label="YOUR ARMY"
             value={view.attackerMorale}
             text={`${(view.attackerMen / 1000).toFixed(1)}k · ${view.cannons} guns`}
             tone="morale"
+          />
+          <Meter
+            label="ARMY HEALTH"
+            value={view.attackerCondition}
+            text={`${view.attackerCondition}%`}
+            tone="health"
           />
           <Meter
             label="POWDER"
@@ -526,7 +686,7 @@ export default function SiegeScene({
             label="SUPPLIES"
             value={Math.max(0, view.supply)}
             max={24}
-            text={`${view.supply} wk`}
+            text={`${Math.max(0, Math.round(view.supply))} wk`}
             tone="food"
           />
         </div>
@@ -602,8 +762,23 @@ export default function SiegeScene({
                   >
                     Accept surrender (spare lives)
                   </button>
+                  <span className="muted-copy">or refuse and press on:</span>
+                </>
+              ) : null}
+              {battleOffered ? (
+                <>
+                  <span className="sg2-flag-notice">
+                    The garrison challenges you to open battle!
+                  </span>
+                  <button
+                    className="button-primary"
+                    disabled={busy}
+                    onClick={() => act('ACCEPT_BATTLE', 'OPEN_BATTLE')}
+                  >
+                    Accept: fight in the open field
+                  </button>
                   <span className="muted-copy">
-                    or refuse and press the attack:
+                    or refuse and keep the siege:
                   </span>
                 </>
               ) : null}
@@ -613,6 +788,14 @@ export default function SiegeScene({
                 onClick={() => playAttacker('BOMBARD')}
               >
                 Bombard
+              </button>
+              <button
+                className="button-secondary"
+                disabled={busy || done}
+                onClick={() => playAttacker('BLOCKADE')}
+                title="Cut foragers, wells and aqueducts: the castle runs out of food and water twice as fast."
+              >
+                Tighten the siege
               </button>
               <button
                 className="button-secondary"
@@ -656,6 +839,7 @@ export default function SiegeScene({
                   'REPAIR',
                   'SORTIE',
                   'CALL_RELIEF',
+                  'OPEN_BATTLE',
                   'WHITE_FLAG',
                 ] as DefenderAction[]
               ).map((action) => (
@@ -806,6 +990,22 @@ export default function SiegeScene({
           </div>
         </div>
       </div>
+
+      {fieldBattle ? (
+        <BattleScene
+          launch={fieldBattle}
+          initialCommand={
+            command === 'B' ? 'B' : command === 'NONE' ? 'NONE' : command
+          }
+          recordLabel="Return to the siege"
+          discardLabel="Withdraw behind the walls"
+          onDiscard={() => {
+            setFieldBattle(null);
+            if (!state.outcome) setAiDefender(chooseDefenderAction(state));
+          }}
+          onRecord={finishFieldBattle}
+        />
+      ) : null}
     </div>
   );
 }

@@ -52,6 +52,7 @@ export interface CreateConquestTerritoryInput {
     reinforcements: number;
     seed: string;
     scripted: boolean;
+    decidedInField?: boolean;
   };
   /** What the campaign cost each empire (applied to their economies). */
   economyDeltas?: Record<string, Partial<EmpireEconomy>>;

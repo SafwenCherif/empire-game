@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  randomPointInGeometry,
   SimulationEngine,
   SimulationError,
   type Empire,
@@ -182,6 +183,8 @@ export class LocalDemoService {
           color: request.newEmpire.color,
           flagUrl: null,
           capitalTerritoryId: territoryId,
+          // The capital stands at a random spot inside the founding lands.
+          capital: randomPointInGeometry(request.geometry, territoryId),
         }
       : undefined;
     const attacker =
@@ -295,7 +298,7 @@ export class LocalDemoService {
             : `${attacker.name} claims ${territory.name}`,
         description: request.siege
           ? defeatedNames.length > 0
-            ? `${request.siege.castleName} ${request.siege.outcome === 'FALLEN' ? 'falls by storm' : request.siege.outcome === 'PEACE' ? 'opens its gates under a white flag' : 'surrenders'} after a siege, and the land around it changes hands from ${defeatedNames.join(', ')}.`
+            ? `${request.siege.castleName} ${request.siege.decidedInField ? 'falls after its garrison is beaten in the field' : request.siege.outcome === 'FALLEN' ? 'falls by storm' : request.siege.outcome === 'PEACE' ? 'opens its gates under a white flag' : 'surrenders'} after a siege, and the land around it changes hands from ${defeatedNames.join(', ')}.`
             : `${request.siege.castleName} ${request.siege.outcome === 'FALLEN' ? 'is taken by storm' : request.siege.outcome === 'PEACE' ? 'opens its gates under a white flag' : 'surrenders'} and the surrounding free land comes under ${attacker.name}.`
           : defeatedNames.length > 0
             ? `${territory.name} changes hands after a border campaign against ${defeatedNames.join(', ')}.`
@@ -319,6 +322,7 @@ export class LocalDemoService {
                   reinforcements: request.siege.reinforcements,
                   seed: request.siege.seed,
                   scripted: request.siege.scripted,
+                  decidedInField: request.siege.decidedInField,
                 },
               }
             : {}),

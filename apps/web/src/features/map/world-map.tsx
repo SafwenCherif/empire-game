@@ -5,11 +5,8 @@ import {
   Marker,
   NavigationControl,
   ScaleControl,
-  setWorkerUrl,
   type MapLayerMouseEvent,
-  type StyleSpecification,
 } from 'maplibre-gl';
-import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import type {
   Feature,
   FeatureCollection,
@@ -27,6 +24,7 @@ import type {
   Territory,
   TerritoryGeometry,
 } from '@empire/domain';
+import { BASE_MAP_STYLE } from './base-style.js';
 import { unionGeometries } from './land-clip.js';
 
 const TERRITORY_SOURCE = 'world-territories';
@@ -62,34 +60,6 @@ const CASTLE_LAYER_IDS = (
 // traced polygon detailed enough to follow coastlines without exploding into
 // thousands of vertices.
 const STROKE_MIN_PIXELS = 6;
-
-setWorkerUrl(maplibreWorkerUrl);
-
-const BASE_MAP_STYLE: StyleSpecification = {
-  version: 8,
-  glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
-  sources: {
-    openstreetmap: {
-      type: 'raster',
-      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-      tileSize: 256,
-      attribution: '© OpenStreetMap contributors',
-    },
-  },
-  layers: [
-    {
-      id: 'openstreetmap-basemap',
-      type: 'raster',
-      source: 'openstreetmap',
-      paint: {
-        'raster-brightness-min': 0.04,
-        'raster-brightness-max': 0.3,
-        'raster-saturation': -1,
-        'raster-contrast': 0.12,
-      },
-    },
-  ],
-};
 
 interface TerritoryProperties {
   territoryId: string;
@@ -181,7 +151,17 @@ function ensureCastleImages(
   }
 }
 
+export interface CapitalOnMap {
+  empireId: string;
+  name: string;
+  color: string;
+  position: Position;
+}
+
 interface WorldMapProps {
+  /** Increment to start the freehand drawing tool from outside the map. */
+  drawRequest?: number;
+  capitals: readonly CapitalOnMap[];
   castles: readonly CastleOnMap[];
   selectedCastleId: string | null;
   onSelectCastle: (castleId: string | null) => void;
@@ -271,6 +251,8 @@ function drawingCollection(points: Position[]): FeatureCollection {
 }
 
 export default function WorldMap({
+  drawRequest = 0,
+  capitals,
   castles,
   selectedCastleId,
   onSelectCastle,
@@ -286,6 +268,7 @@ export default function WorldMap({
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const labelMarkersRef = useRef<Marker[]>([]);
+  const capitalMarkersRef = useRef<Marker[]>([]);
   const syncLabelsRef = useRef<() => void>(() => undefined);
   const hoveredIdRef = useRef<string | null>(null);
   const selectedIdRef = useRef<string | null>(selectedTerritoryId);
@@ -649,7 +632,7 @@ export default function WorldMap({
               minZoom + 0.8,
               ['get', 'name'],
             ],
-            'text-font': ['Open Sans Semibold', 'Arial Unicode MS Bold'],
+            'text-font': ['Open Sans Regular', 'Arial Unicode MS Regular'],
             'text-size': 11,
             'text-anchor': 'top',
             'text-offset': [0, 1.1],
@@ -830,6 +813,23 @@ export default function WorldMap({
 
   useEffect(() => {
     const map = mapRef.current;
+    if (!map) return;
+    for (const marker of capitalMarkersRef.current) marker.remove();
+    capitalMarkersRef.current = capitals.map((capital) => {
+      const element = document.createElement('div');
+      element.className = 'capital-marker';
+      element.style.setProperty('--capital-color', capital.color);
+      element.title = `Capital of ${capital.name}`;
+      element.setAttribute('aria-label', `Capital of ${capital.name}`);
+      element.textContent = '\u2605';
+      return new Marker({ element, anchor: 'center' })
+        .setLngLat(capital.position)
+        .addTo(map);
+    });
+  }, [capitals]);
+
+  useEffect(() => {
+    const map = mapRef.current;
     const source = map?.getSource(CASTLE_SOURCE);
     if (map && source instanceof GeoJSONSource) {
       ensureCastleImages(map, castleCollection);
@@ -904,6 +904,11 @@ export default function WorldMap({
   useEffect(() => {
     if (!canDraw && drawingRef.current) stopDrawing();
   }, [canDraw]);
+
+  useEffect(() => {
+    if (drawRequest > 0 && !drawingRef.current) beginDrawing();
+    // beginDrawing only touches refs and stable setters.
+  }, [drawRequest]);
 
   return (
     <div className="map-view">

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  autoResolveBattle,
   createBattle,
   declareVictory,
   forceOutcomes,
@@ -224,5 +225,31 @@ describe('player control', () => {
       setStance(state, 'A', 'ADVANCE');
       expect(block.order.kind).toBe('GUARD');
     });
+  });
+
+  it('can be fought out instantly with both sides under the AI', () => {
+    const state = autoResolveBattle({
+      attackers: [force('a', 60)],
+      defenders: [force('b', 30)],
+      seed: 'auto',
+    });
+    expect(state.result).not.toBeNull();
+    expect(state.result!.winner).toBe('A');
+  });
+
+  it('starts shaken armies with less morale', () => {
+    const base = createBattle({
+      attackers: [force('a', 20)],
+      defenders: [force('b', 20)],
+      seed: 'm',
+    });
+    const shaken = createBattle({
+      attackers: [force('a', 20)],
+      defenders: [{ ...force('b', 20), moraleBonus: -15 }],
+      seed: 'm',
+    });
+    const morale = (state: ReturnType<typeof createBattle>) =>
+      state.units.find((u) => u.side === 'B' && u.type === 'INFANTRY')!.morale;
+    expect(morale(shaken)).toBeLessThan(morale(base));
   });
 });

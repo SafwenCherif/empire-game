@@ -25,6 +25,10 @@ import type { BattleLaunch } from './war-room.js';
 
 interface BattleSceneProps {
   launch: BattleLaunch;
+  /** Which side(s) you command at the start (default: the attackers). */
+  initialCommand?: 'A' | 'B' | 'BOTH' | 'NONE';
+  recordLabel?: string;
+  discardLabel?: string;
   onRecord: (state: BattleState) => void;
   onDiscard: () => void;
 }
@@ -59,6 +63,9 @@ function formatClock(seconds: number): string {
 
 export default function BattleScene({
   launch,
+  initialCommand = 'A',
+  recordLabel = 'Record the battle',
+  discardLabel = 'Leave without recording',
   onRecord,
   onDiscard,
 }: BattleSceneProps) {
@@ -71,7 +78,7 @@ export default function BattleScene({
 
   const [paused, setPaused] = useState(true);
   const [speed, setSpeed] = useState(2);
-  const [command, setCommand] = useState<Command>('A');
+  const [command, setCommand] = useState<Command>(initialCommand);
   const [activeSide, setActiveSide] = useState<SideId>('A');
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const [hoverId, setHoverId] = useState<number | null>(null);
@@ -396,13 +403,13 @@ export default function BattleScene({
               </table>
               <div className="siege-actions">
                 <button className="button-secondary" onClick={onDiscard}>
-                  Leave without recording
+                  {discardLabel}
                 </button>
                 <button
                   className="button-primary"
                   onClick={() => onRecord(state)}
                 >
-                  Record the battle
+                  {recordLabel}
                 </button>
               </div>
             </div>

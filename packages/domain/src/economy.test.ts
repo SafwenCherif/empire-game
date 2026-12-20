@@ -7,7 +7,10 @@ import {
   economiesAt,
   economyDeltaMetadata,
   economySetMetadata,
+  empireCapital,
+  empireSeat,
   geometryCentroid,
+  randomPointInGeometry,
   haversineKm,
   type EmpireEconomy,
 } from './index.js';
@@ -165,5 +168,42 @@ describe('geo', () => {
       ],
     });
     expect(centre).toEqual([2, 1]);
+  });
+
+  it('places capitals inside the land and tracks whether they are still held', () => {
+    const geometry = {
+      type: 'Polygon' as const,
+      coordinates: [
+        [
+          [0, 0],
+          [10, 0],
+          [10, 6],
+          [0, 6],
+          [0, 0],
+        ],
+      ] as [number, number][][],
+    };
+    const first = randomPointInGeometry(geometry, 'seed')!;
+    expect(first[0]).toBeGreaterThan(0);
+    expect(first[0]).toBeLessThan(10);
+    expect(first[1]).toBeGreaterThan(0);
+    expect(first[1]).toBeLessThan(6);
+    expect(randomPointInGeometry(geometry, 'seed')).toEqual(first);
+    expect(randomPointInGeometry(geometry, 'other')).not.toEqual(first);
+
+    const territory = {
+      id: 't',
+      worldId: 'w',
+      name: 'T',
+      areaSqKm: 100,
+      geometry,
+    };
+    const empire = { id: 'e', capital: first };
+    expect(empireCapital(empire, [territory], { t: 'e' })).toEqual(first);
+    expect(empireCapital(empire, [territory], { t: 'x' })).toBeNull();
+    expect(empireSeat(empire, [territory], { t: 'x' })).toBeNull();
+    expect(
+      empireSeat({ id: 'e', capital: null }, [territory], { t: 'e' }),
+    ).toEqual([5, 3]);
   });
 });

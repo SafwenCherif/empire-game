@@ -33,6 +33,7 @@ export interface CreateConquestTerritoryRequest {
     reinforcements: number | null;
     seed: string | null;
     scripted: boolean;
+    decidedInField: boolean;
   } | null;
   /** What the campaign cost each empire (recorded on the event). */
   economyDeltas?: Record<string, Partial<EmpireEconomy>>;
@@ -393,6 +394,7 @@ export function parseCreateConquestTerritoryRequest(
       reinforcements: bounded(raw.reinforcements, 'reinforcements', 50),
       seed,
       scripted: raw.scripted === true,
+      decidedInField: raw.decidedInField === true,
     };
   }
 

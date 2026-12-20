@@ -2389,3 +2389,387 @@ button {
     transform: scale(1);
   }
 }
+
+.capital-marker {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 2px solid #f3e6bd;
+  border-radius: 50%;
+  background: var(--capital-color, #888);
+  color: #fff8dc;
+  font-size: 12px;
+  line-height: 1;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.4);
+  pointer-events: auto;
+  cursor: help;
+}
+
+/* weather and blockade */
+.sg2-raindrop {
+  animation: sg2-rain 0.8s linear infinite;
+}
+
+.sg2-snowflake {
+  animation: sg2-snow 6s linear infinite;
+}
+
+.sg2-lightning {
+  opacity: 0;
+  animation: sg2-flash 7s ease-out infinite;
+}
+
+.sg2-heat {
+  animation: sg2-pulse 3s ease-in-out infinite;
+}
+
+.sg2-patrol {
+  animation: sg2-patrol 1.6s ease-in-out infinite alternate both;
+}
+
+.sg2-stake {
+  animation: sg2-appear 0.4s ease-out both;
+}
+
+@keyframes sg2-rain {
+  from {
+    transform: translate(var(--x, 0px), -30px);
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  to {
+    transform: translate(calc(var(--x, 0px) - 40px), 420px);
+    opacity: 0.6;
+  }
+}
+
+@keyframes sg2-snow {
+  from {
+    margin-top: 0;
+    margin-left: 0;
+  }
+  to {
+    margin-top: 440px;
+    margin-left: 30px;
+  }
+}
+
+@keyframes sg2-flash {
+  0%,
+  86%,
+  100% {
+    opacity: 0;
+  }
+  88% {
+    opacity: 0.55;
+  }
+  90% {
+    opacity: 0.05;
+  }
+  92% {
+    opacity: 0.4;
+  }
+}
+
+@keyframes sg2-patrol {
+  from {
+    transform: translateX(-10px);
+  }
+  to {
+    transform: translateX(14px);
+  }
+}
+
+.sg2-bar-water i {
+  background: linear-gradient(90deg, #2f6fa8, #7fc2e8);
+}
+
+.sg2-bar-health i {
+  background: linear-gradient(90deg, #8a3b57, #d9788f);
+}
+
+.war-context-note {
+  margin: 0 18px 8px;
+  padding: 8px 12px;
+  border-left: 3px solid #e0b25a;
+  background: rgba(224, 178, 90, 0.08);
+  font-size: 13px;
+  color: #e6d5a8;
+}
+
+/* ---------- March on the map ---------- */
+.march-modal {
+  width: min(1180px, 100%);
+}
+
+.march-body {
+  display: grid;
+  grid-template-columns: 1fr 300px;
+  gap: 0;
+  min-height: 460px;
+}
+
+.march-map {
+  min-height: 460px;
+  height: min(62vh, 560px);
+  background: #101a1c;
+}
+
+.march-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-left: 1px solid var(--line);
+}
+
+.march-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.march-list li {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.march-list em {
+  color: var(--muted);
+  font-style: normal;
+  font-size: 11px;
+}
+
+.march-actions {
+  margin-top: auto;
+  flex-wrap: wrap;
+}
+
+.march-capital {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 2px solid #f3e6bd;
+  border-radius: 50%;
+  background: var(--capital-color, #888);
+  color: #fff8dc;
+  font-size: 11px;
+}
+
+.march-place {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 2px solid #ff6b4a;
+  border-radius: 50%;
+  background: rgba(255, 107, 74, 0.2);
+  color: #fff;
+  font-size: 17px;
+  animation: sg2-pulse 1.4s ease-in-out infinite;
+}
+
+.march-army {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  pointer-events: none;
+}
+
+.march-army b {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 2px solid #f3e6bd;
+  border-radius: 6px;
+  background: var(--army-color, #888);
+  color: #fff;
+  font-size: 15px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+
+.march-army span {
+  padding: 0 5px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #f3e6bd;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.march-ship {
+  font-size: 24px;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.6));
+}
+
+@media (max-width: 860px) {
+  .march-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---------- Naval assault ---------- */
+.naval-modal {
+  width: min(1100px, 100%);
+}
+
+.naval-stage {
+  position: relative;
+  width: min(100%, calc((100vh - 300px) * 2));
+  min-width: 480px;
+  margin: 0 auto;
+  aspect-ratio: 2 / 1;
+  overflow: hidden;
+  background: #102a3a;
+}
+
+.nv-bob {
+  animation: nv-bob 2.4s ease-in-out infinite alternate;
+}
+
+.nv-sail {
+  transform-origin: 50% 0;
+  animation: sg2-wave 2.8s ease-in-out infinite alternate;
+}
+
+.nv-sail-in {
+  animation: nv-sail-in 4.2s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+
+.nv-wave {
+  animation: nv-wave 7s linear infinite;
+}
+
+.nv-wave-1 {
+  animation-duration: 10s;
+  animation-direction: reverse;
+}
+
+.nv-splash {
+  transform-origin: center bottom;
+  transform-box: fill-box;
+  animation: nv-splash 1.2s ease-out both;
+}
+
+.nv-boat {
+  animation: nv-row 4.2s ease-in-out both;
+}
+
+.nv-ashore {
+  animation: nv-ashore 2.4s ease-in both;
+}
+
+@keyframes nv-bob {
+  from {
+    transform: translateY(-3px) rotate(-1.2deg);
+  }
+  to {
+    transform: translateY(3px) rotate(1.2deg);
+  }
+}
+
+@keyframes nv-sail-in {
+  from {
+    transform: translateX(-520px);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes nv-wave {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(100px);
+  }
+}
+
+@keyframes nv-splash {
+  0% {
+    transform: scaleY(0);
+    opacity: 0;
+  }
+  30% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+  100% {
+    transform: scaleY(0.2);
+    opacity: 0;
+  }
+}
+
+@keyframes nv-row {
+  from {
+    transform: translate(0, 0);
+  }
+  to {
+    transform: translate(var(--bx), var(--by));
+  }
+}
+
+@keyframes nv-ashore {
+  0% {
+    transform: translate(0, 0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(var(--rx), var(--ry));
+    opacity: 0;
+  }
+}
+
+.battle-summary {
+  width: min(760px, 100%);
+}
+
+.battle-result-inline {
+  position: static;
+  background: none;
+  padding: 8px 18px 18px;
+}
+
+.war-defeat-choices {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+  max-width: 560px;
+}
+
+.war-defeat-choices button {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  text-align: left;
+}
+
+.war-defeat-choices span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.war-draft-option {
+  display: grid;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.war-draft-option small {
+  display: block;
+}
