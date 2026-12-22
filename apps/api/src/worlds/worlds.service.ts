@@ -176,6 +176,11 @@ export class WorldsService {
     }
   }
 
+  restore(id: string, save: unknown) {
+    if (!this.localDemo?.isEnabled()) throw new ForbiddenException();
+    return this.localDemo.restore(id, save);
+  }
+
   async resetWorld(worldId: string) {
     if (this.localDemo?.isEnabled()) return this.localDemo.reset(worldId);
     throw new ForbiddenException(

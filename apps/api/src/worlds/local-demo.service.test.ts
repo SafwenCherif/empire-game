@@ -280,3 +280,29 @@ describe('LocalDemoService', () => {
     expect(fresh.world.currentYear).toBe(fresh.world.startYear);
   });
 });
+
+it('restores JSON history and preserves it on invalid import', () => {
+  const s = createService({ enabled: true, writes: true });
+  createEmpire(s);
+  const before = s.getWorld(worldId);
+  const save = JSON.parse(
+    JSON.stringify({
+      ...before,
+      format: 'empire-timeline',
+      version: 1,
+      year: 1000,
+    }),
+  );
+  s.reset(worldId);
+  s.restore(worldId, save);
+  expect(s.getWorld(worldId)).toEqual(before);
+  for (const broken of [
+    null,
+    { ...save, version: 2 },
+    { ...save, territories: [{}] },
+    { ...save, events: [{}] },
+  ]) {
+    expect(() => s.restore(worldId, broken)).toThrow(BadRequestException);
+    expect(s.getWorld(worldId)).toEqual(before);
+  }
+});

@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  EVENT_TYPES,
   randomPointInGeometry,
   SimulationEngine,
   SimulationError,
@@ -60,6 +61,102 @@ export class LocalDemoService {
     this.events = [...input.events];
     this.engine = this.createEngine();
     return this.getWorld(worldId);
+  }
+
+  restore(worldId: string, input: unknown) {
+    this.assertWorld(worldId);
+    this.assertWritesEnabled();
+    try {
+      const { format, version, world, empires, territories, events, year } =
+        structuredClone(input) as {
+          format: string;
+          version: number;
+          world: World;
+          empires: Empire[];
+          territories: Territory[];
+          events: WorldEvent[];
+          year: number;
+        };
+      const base = createLocalDemoWorld().world;
+      const validYear = (y: number) =>
+        Number.isSafeInteger(y) &&
+        y >= base.startYear &&
+        (base.endYear == null || y <= base.endYear);
+      if (
+        format !== 'empire-timeline' ||
+        version !== 1 ||
+        world.id !== worldId ||
+        !validYear(world.currentYear) ||
+        !validYear(year)
+      )
+        throw Error();
+      for (const list of [empires, territories, events]) {
+        if (
+          !Array.isArray(list) ||
+          new Set(list.map((x) => x.id)).size !== list.length ||
+          list.some(
+            (x) => x.worldId !== worldId || typeof x.id !== 'string' || !x.id,
+          )
+        )
+          throw Error();
+      }
+      const position = (p: unknown) =>
+        Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
+      for (const e of empires)
+        if (
+          typeof e.name !== 'string' ||
+          typeof e.color !== 'string' ||
+          (e.capital != null && !position(e.capital))
+        )
+          throw Error();
+      for (const t of territories) {
+        const g = t.geometry;
+        if (
+          typeof t.name !== 'string' ||
+          !Number.isFinite(t.areaSqKm) ||
+          !['Polygon', 'MultiPolygon'].includes(g.type)
+        )
+          throw Error();
+        const polygons = g.type === 'Polygon' ? [g.coordinates] : g.coordinates;
+        if (
+          !Array.isArray(polygons) ||
+          !polygons.length ||
+          polygons.some(
+            (poly) =>
+              !Array.isArray(poly) ||
+              !poly.length ||
+              poly.some(
+                (r) => !Array.isArray(r) || r.length < 4 || !r.every(position),
+              ),
+          )
+        )
+          throw Error();
+      }
+      for (const e of events)
+        if (
+          !validYear(e.year) ||
+          !Number.isSafeInteger(e.sequence) ||
+          !EVENT_TYPES.includes(e.type) ||
+          typeof e.title !== 'string' ||
+          !Array.isArray(e.territoryIds) ||
+          !e.metadata ||
+          typeof e.metadata !== 'object'
+        )
+          throw Error();
+      const candidate = {
+        world: { ...base, currentYear: world.currentYear },
+        empires,
+        territories,
+        events,
+      };
+      const engine = new SimulationEngine(candidate);
+      engine.getWorldState(year);
+      const state = engine.getWorldState(world.currentYear);
+      Object.assign(this, candidate, { engine });
+      return { ...candidate, state };
+    } catch {
+      throw new BadRequestException('Sauvegarde invalide ou incompatible.');
+    }
   }
 
   getWorld(worldId: string) {

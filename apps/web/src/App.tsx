@@ -392,6 +392,9 @@ export default function App() {
     }
   }, [selectedCastleId]);
 
+  const [fileBusy, setFileBusy] = useState(false);
+  const [fileMessage, setFileMessage] = useState('');
+  const fileInput = useRef<HTMLInputElement>(null);
   const loadWorld = useCallback(
     async (signal?: AbortSignal): Promise<boolean> => {
       setLoading(true);
@@ -483,6 +486,91 @@ export default function App() {
   const state = reconstructedState;
   const year = timelineYear ?? world.currentYear;
   const territories = territoriesForTimeline;
+  function downloadGame() {
+    const { world, empires, territories, events } = snapshot!;
+    const blob = new Blob(
+      [
+        JSON.stringify({
+          format: 'empire-timeline',
+          version: 1,
+          year,
+          world,
+          empires,
+          territories,
+          events,
+        }),
+      ],
+      { type: 'application/json' },
+    );
+    if (blob.size > 16 * 1024 * 1024) {
+      setFileMessage('La partie dépasse la limite de 16 Mo.');
+      return;
+    }
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download =
+      'Empire-' +
+      year +
+      '-' +
+      new Date().toISOString().replace(/[:.]/g, '-') +
+      '.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    setFileMessage('Téléchargement demandé · An ' + year);
+  }
+  async function importGame(file: File) {
+    setFileBusy(true);
+    setFileMessage('');
+    try {
+      if (file.size > 16 * 1024 * 1024)
+        throw Error('Fichier trop volumineux (16 Mo maximum).');
+      const raw = await file.text();
+      const save = JSON.parse(raw);
+      if (
+        save?.format !== 'empire-timeline' ||
+        save.version !== 1 ||
+        !Number.isSafeInteger(save.year) ||
+        !Array.isArray(save.empires)
+      )
+        throw Error('Fichier incompatible.');
+      if (
+        !window.confirm(
+          'Charger la partie de l’an ' +
+            save.year +
+            ' (' +
+            save.empires.length +
+            ' empires) ? La partie en cours sera remplacée. Pense à la sauvegarder avant.',
+        )
+      )
+        return;
+      const response = await fetch(
+        API_BASE_URL +
+          '/worlds/' +
+          encodeURIComponent(DEMO_WORLD_ID) +
+          '/restore',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: raw,
+        },
+      );
+      if (!response.ok)
+        throw Error('Sauvegarde refusée. Vérifie le fichier et sa version.');
+      setSnapshot(await response.json());
+      setTimelineYear(save.year);
+      setFileMessage('Partie chargée · An ' + save.year);
+    } catch (e) {
+      setFileMessage(
+        e instanceof SyntaxError
+          ? 'JSON invalide.'
+          : e instanceof Error
+            ? e.message
+            : 'Chargement impossible.',
+      );
+    } finally {
+      setFileBusy(false);
+    }
+  }
   const selectedTerritory = territories.find(
     (territory) => territory.id === selectedTerritoryId,
   );
@@ -1341,6 +1429,49 @@ export default function App() {
         </div>
 
         <aside className="info-panel" aria-label="World information">
+          {IS_LOCAL_DEMO_MODE && (
+            <section className="detail-section">
+              <div className="panel-kicker">PARTIE · JSON</div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  className="button-primary"
+                  disabled={fileBusy || scenarioBusy}
+                  onClick={downloadGame}
+                >
+                  Sauvegarder
+                </button>
+                <button
+                  className="button-primary"
+                  disabled={
+                    fileBusy || scenarioBusy || !!draftGeometry || isPlaying
+                  }
+                  onClick={() => fileInput.current?.click()}
+                >
+                  Charger
+                </button>
+              </div>
+              <input
+                hidden
+                type="file"
+                ref={fileInput}
+                accept=".json,application/json"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  if (f) void importGame(f);
+                }}
+              />
+              <div role="status" className="muted-copy">
+                {fileBusy
+                  ? 'Chargement…'
+                  : isPlaying
+                    ? 'Mets en pause pour charger.'
+                    : draftGeometry
+                      ? 'Termine le tracé pour charger.'
+                      : fileMessage}
+              </div>
+            </section>
+          )}
           {draftGeometry ? (
             <section className="detail-section territory-draft-form">
               <div className="panel-kicker">NEW TERRITORY / CLAIM</div>

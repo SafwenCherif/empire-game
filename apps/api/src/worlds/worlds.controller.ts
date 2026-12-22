@@ -31,6 +31,11 @@ function parseYear(value: string, label: string): number {
 export class WorldsController {
   constructor(private readonly worlds: WorldsService) {}
 
+  @Post(':worldId/restore')
+  restore(@Param('worldId') id: string, @Body() save: unknown) {
+    return this.worlds.restore(id, save);
+  }
+
   @Get(':worldId')
   getWorld(
     @Param('worldId') worldId: string,

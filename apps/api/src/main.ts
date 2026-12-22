@@ -3,7 +3,12 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule);
+  const app =
+    await NestFactory.create<
+      import('@nestjs/platform-express').NestExpressApplication
+    >(AppModule);
+  if (process.env.LOCAL_DEMO_MODE === 'true')
+    app.useBodyParser('json', { limit: '16mb' });
   const allowedOrigins = (process.env.CORS_ORIGINS ?? 'http://localhost:5173')
     .split(',')
     .map((origin) => origin.trim())
