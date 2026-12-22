@@ -1589,115 +1589,7 @@ button {
   }
 }
 
-/* ---------- Field battle ---------- */
-.battle-modal {
-  width: min(1240px, 100%);
-}
-
-.battle-header {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 18px 6px;
-}
-
-.battle-header h2 {
-  margin: 4px 0 0;
-  font-family: Georgia, 'Times New Roman', serif;
-  font-weight: 400;
-  font-size: 22px;
-}
-
-.battle-header h2 em {
-  color: var(--muted);
-  font-size: 15px;
-}
-
-.battle-clock {
-  font-family: ui-monospace, monospace;
-  font-size: 22px;
-  color: var(--mint);
-}
-
-.battle-huds {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 18px;
-  padding: 0 18px 10px;
-}
-
-.battle-side {
-  display: grid;
-  gap: 5px;
-}
-
-.battle-side-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-}
-
-.battle-side-title em {
-  color: var(--muted);
-  font-style: normal;
-  font-size: 11px;
-}
-
-.battle-side-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.battle-stage {
-  position: relative;
-  /* Keep the whole field and the controls on screen at any window height. */
-  width: min(100%, calc((100vh - 430px) * 16 / 9));
-  min-width: 420px;
-  margin: 0 auto;
-  background: #25301b;
-}
-
-.battle-canvas {
-  display: block;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  cursor: crosshair;
-}
-
-.battle-intro,
-.battle-result {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 12px;
-  padding: 24px;
-  text-align: center;
-  background: rgba(8, 12, 12, 0.72);
-}
-
-.battle-intro strong,
-.battle-result h3 {
-  margin: 0;
-  font-family: Georgia, 'Times New Roman', serif;
-  font-size: clamp(20px, 3vw, 32px);
-  font-weight: 400;
-  color: #f3e6bd;
-}
-
-.battle-intro span,
-.battle-result p {
-  max-width: 520px;
-  margin: 0;
-  color: #d3d9d3;
-  font-size: 14px;
-}
+/* ---------- Battle results and order rows ---------- */
 
 .battle-result table {
   border-collapse: collapse;
@@ -1716,12 +1608,6 @@ button {
   text-align: left;
 }
 
-.battle-controls {
-  display: grid;
-  gap: 8px;
-  padding: 10px 18px 14px;
-}
-
 .battle-row {
   display: flex;
   flex-wrap: wrap;
@@ -1733,12 +1619,6 @@ button {
   font-size: 12px;
   letter-spacing: 0.06em;
   color: var(--mint);
-}
-
-.battle-sep {
-  width: 1px;
-  height: 20px;
-  background: var(--line);
 }
 
 .battle-command {
@@ -2772,4 +2652,16 @@ button {
 
 .war-draft-option small {
   display: block;
+}
+
+.scene-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-content: center;
+  background: #0d1413;
+  color: #f3ead0;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 22px;
 }

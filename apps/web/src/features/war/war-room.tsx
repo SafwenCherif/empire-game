@@ -2,16 +2,25 @@ import { useMemo, useState } from 'react';
 import {
   alliesOf,
   assessMobilization,
+  fightingStrength,
   haversineKm,
   type BattleSetup,
   type Empire,
   type EmpireEconomyState,
+  type MarchPace,
   type ForceSpec,
   type Mobilization,
   type MobilizationAssessment,
   type Position,
   type SideId,
+  winChance,
 } from '@empire/domain';
+import {
+  ArmyPlanner,
+  suggestedPlan,
+  toMobilization,
+  type ArmyPlan,
+} from './army-planner.js';
 
 export interface BattleParticipant {
   empireId: string;
@@ -30,6 +39,8 @@ export interface BattleLaunch {
   naval?: boolean;
   /** Where the battle is fought, if the player chose the spot on the map. */
   place?: Position | null;
+  /** Show the king leading his army out before anything else. */
+  parade?: boolean;
 }
 
 export interface MarchArmy {
@@ -39,6 +50,9 @@ export interface MarchArmy {
   side: SideId;
   /** The capital (or middle of the lands) the army marches from. */
   from: Position | null;
+  soldiers: number;
+  cannons: number;
+  pace: MarchPace;
 }
 
 /** Lets the player pick a battlefield on the map and watch the armies march. */
@@ -75,32 +89,6 @@ interface WarRoomProps {
   onStart: (request: WarStart) => void;
 }
 
-interface Plan {
-  soldiers: number;
-  cannons: number;
-  cavalry: number;
-  archers: number;
-  king: boolean;
-}
-
-const MAX_SOLDIERS = 200;
-
-function defaultPlan(economy: EmpireEconomyState): Plan {
-  return {
-    soldiers: Math.max(5, Math.round(economy.manpower * 0.3)),
-    cannons: Math.min(Math.floor(economy.cannons), 10),
-    cavalry: 15,
-    archers: 15,
-    king: true,
-  };
-}
-
-function conditionClass(condition: number): string {
-  if (condition >= 70) return 'good';
-  if (condition >= 45) return 'fair';
-  return 'poor';
-}
-
 export function WarRoom({
   empires,
   economies,
@@ -121,21 +109,36 @@ export function WarRoom({
     B: initialDefenderId ?? '',
   });
   const [naval, setNaval] = useState(coastal);
+  const [parade, setParade] = useState(true);
   const [joined, setJoined] = useState<Record<SideId, string[]>>({
     A: [],
     B: [],
   });
-  const [plans, setPlans] = useState<Record<string, Plan>>({});
+  const [plans, setPlans] = useState<Record<string, ArmyPlan>>({});
 
   const empireById = useMemo(
     () => new Map(empires.map((empire) => [empire.id, empire])),
     [empires],
   );
 
-  const planOf = (empireId: string): Plan =>
-    plans[empireId] ?? defaultPlan(economies[empireId]!);
+  const defenderSeat = leads.B ? (centroids[leads.B] ?? null) : null;
+  const expectedPlace = defaultPlace ?? defenderSeat;
+  const distanceTo = (empireId: string, place: Position | null): number => {
+    const home = centroids[empireId] ?? null;
+    return home && place ? haversineKm(home, place) : 0;
+  };
 
-  const setPlan = (empireId: string, patch: Partial<Plan>): void =>
+  // Until the player touches an army, suggest the best one its realm can bear.
+  const planOf = (empireId: string): ArmyPlan =>
+    plans[empireId] ??
+    suggestedPlan(
+      economies[empireId]!,
+      distanceTo(empireId, expectedPlace),
+      'BALANCED',
+      { homeSoil: empireId === leads.B, king: true },
+    );
+
+  const setPlan = (empireId: string, patch: Partial<ArmyPlan>): void =>
     setPlans({ ...plans, [empireId]: { ...planOf(empireId), ...patch } });
 
   const participantIds = (side: SideId): string[] =>
@@ -150,16 +153,11 @@ export function WarRoom({
         const economy = economies[empireId];
         if (!empire || !economy) return [];
         const plan = planOf(empireId);
-        const home = centroids[empireId] ?? null;
-        const distanceKm =
-          battlefield && home && empireId !== leads.B
-            ? haversineKm(home, battlefield)
-            : 0;
-        const mobilization: Mobilization = {
-          soldiers: plan.soldiers,
-          cannons: plan.cannons,
-          distanceKm,
-        };
+        const mobilization = toMobilization(
+          plan,
+          distanceTo(empireId, battlefield),
+          empireId === leads.B,
+        );
         return [
           {
             empireId,
@@ -173,8 +171,7 @@ export function WarRoom({
       }),
     );
 
-  const defenderSeat = leads.B ? (centroids[leads.B] ?? null) : null;
-  const participants = buildParticipants(defenderSeat);
+  const participants = buildParticipants(expectedPlace);
   const ready =
     leads.A !== '' &&
     leads.B !== '' &&
@@ -185,6 +182,21 @@ export function WarRoom({
       ),
     );
 
+  const strengthOf = (side: SideId): number =>
+    participants
+      .filter((entry) => entry.side === side)
+      .reduce(
+        (sum, { assessment }) =>
+          sum +
+          fightingStrength(
+            assessment.arriving,
+            assessment.cannons,
+            assessment.stats,
+          ),
+        0,
+      );
+  const strength = { A: strengthOf('A'), B: strengthOf('B') };
+
   const launchFor = (place: Position | null): BattleLaunch => {
     const people = place ? buildParticipants(place) : participants;
     const toSpec = (entry: BattleParticipant): ForceSpec => {
@@ -193,14 +205,13 @@ export function WarRoom({
         empireId: entry.empireId,
         name: entry.name,
         color: entry.color,
-        soldiers: entry.mobilization.soldiers,
+        // Only the men who survive the road can fight.
+        soldiers: entry.assessment.arriving,
         king: plan.king,
         cavalryShare: plan.cavalry / 100,
         archerShare: plan.archers / 100,
-        cannons: Math.min(
-          entry.mobilization.cannons,
-          Math.floor(economies[entry.empireId]!.cannons),
-        ),
+        cannons: entry.assessment.cannons,
+        stats: entry.assessment.stats,
         condition: entry.assessment.condition,
       };
     };
@@ -208,6 +219,7 @@ export function WarRoom({
       year,
       participants: people,
       naval,
+      parade,
       place,
       setup: {
         attackers: people.filter((entry) => entry.side === 'A').map(toSpec),
@@ -229,13 +241,16 @@ export function WarRoom({
       plan: {
         year,
         naval,
-        defaultPlace: defaultPlace ?? defenderSeat,
+        defaultPlace: expectedPlace,
         armies: participants.map((entry) => ({
           empireId: entry.empireId,
           name: entry.name,
           color: entry.color,
           side: entry.side,
           from: centroids[entry.empireId] ?? null,
+          soldiers: entry.assessment.soldiers,
+          cannons: entry.assessment.cannons,
+          pace: planOf(entry.empireId).pace,
         })),
         makeLaunch: (place) => launchFor(place),
       },
@@ -361,73 +376,14 @@ export function WarRoom({
                     Economy not set: placeholder values.
                   </p>
                 ) : null}
-                <label className="war-slider">
-                  <span>
-                    Soldiers: <b>{plan.soldiers}k</b>
-                  </span>
-                  <input
-                    type="range"
-                    min={1}
-                    max={MAX_SOLDIERS}
-                    value={plan.soldiers}
-                    onChange={(event) =>
-                      setPlan(entry.empireId, {
-                        soldiers: Number(event.currentTarget.value),
-                      })
-                    }
-                  />
-                </label>
-                <label className="war-slider">
-                  <span>
-                    Cannons:{' '}
-                    <b>{Math.min(plan.cannons, Math.floor(economy.cannons))}</b>{' '}
-                    / {Math.floor(economy.cannons)}
-                  </span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={Math.max(0, Math.floor(economy.cannons))}
-                    value={Math.min(plan.cannons, Math.floor(economy.cannons))}
-                    disabled={economy.cannons < 1}
-                    onChange={(event) =>
-                      setPlan(entry.empireId, {
-                        cannons: Number(event.currentTarget.value),
-                      })
-                    }
-                  />
-                </label>
-                <label className="war-slider">
-                  <span>
-                    Cavalry: <b>{plan.cavalry}%</b>
-                  </span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={40}
-                    value={plan.cavalry}
-                    onChange={(event) =>
-                      setPlan(entry.empireId, {
-                        cavalry: Number(event.currentTarget.value),
-                      })
-                    }
-                  />
-                </label>
-                <label className="war-slider">
-                  <span>
-                    Archers: <b>{plan.archers}%</b>
-                  </span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={40}
-                    value={plan.archers}
-                    onChange={(event) =>
-                      setPlan(entry.empireId, {
-                        archers: Number(event.currentTarget.value),
-                      })
-                    }
-                  />
-                </label>
+                <ArmyPlanner
+                  economy={economy}
+                  distanceKm={entry.mobilization.distanceKm}
+                  homeSoil={entry.empireId === leads.B}
+                  plan={plan}
+                  assessment={a}
+                  onChange={(next) => setPlan(entry.empireId, next)}
+                />
                 <label className="war-allies war-king">
                   <input
                     type="checkbox"
@@ -438,34 +394,8 @@ export function WarRoom({
                       })
                     }
                   />
-                  The king rides to war with a royal guard
+                  The king rides to war with a royal guard (+morale)
                 </label>
-                <div className="war-assess">
-                  <div className="war-condition">
-                    <span>Army condition</span>
-                    <div
-                      className={`siege-bar war-bar-${conditionClass(a.condition)}`}
-                    >
-                      <i style={{ width: `${a.condition}%` }} />
-                    </div>
-                    <b>{a.condition}%</b>
-                  </div>
-                  <p className="muted-copy">
-                    Costs {a.goldCost} gold and {a.foodNeed} rations over{' '}
-                    {a.campaignMonths.toFixed(1)} months. Levy:{' '}
-                    {Math.round(a.levyShare * 100)}% of manpower.
-                  </p>
-                  <ul className="war-warnings">
-                    {a.warnings.map((warning) => (
-                      <li
-                        key={warning.text}
-                        className={`war-warning-${warning.level}`}
-                      >
-                        {warning.text}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
               </article>
             );
           })}
@@ -495,15 +425,51 @@ export function WarRoom({
           </button>
         </header>
         <p className="muted-copy warroom-intro">
-          Armies are paid for from each empire&rsquo;s treasury and fed from its
-          granaries. A poor or overstretched empire sends hungry, unpaid troops
-          who fight badly, however many they are.
+          Distance, numbers, food and pay decide what shape an army is in when
+          it reaches the field, and every stat changes how it fights.
         </p>
         {note ? <p className="war-context-note">{note}</p> : null}
         <div className="warroom-columns">
           {sideColumn('A')}
           {sideColumn('B')}
         </div>
+        {ready ? (
+          <div className="forecast" aria-label="Forecast">
+            <div className="forecast-bar">
+              {(['A', 'B'] as const).map((side) => (
+                <i
+                  key={side}
+                  style={{
+                    flexGrow: strength[side],
+                    background: participants.find((p) => p.side === side)
+                      ?.color,
+                  }}
+                />
+              ))}
+            </div>
+            <p>
+              <span>
+                Attackers worth <b>{Math.round(strength.A)}k</b> good soldiers
+              </span>
+              <span>
+                Attackers win about{' '}
+                <b>{Math.round(winChance(strength.A, strength.B) * 100)}%</b> of
+                such battles
+              </span>
+              <span>
+                Defenders worth <b>{Math.round(strength.B)}k</b>
+              </span>
+            </p>
+          </div>
+        ) : null}
+        <label className="war-allies war-king">
+          <input
+            type="checkbox"
+            checked={parade}
+            onChange={(event) => setParade(event.currentTarget.checked)}
+          />
+          Watch the king lead his army out of the capital first
+        </label>
         <label className="war-allies war-king">
           <input
             type="checkbox"

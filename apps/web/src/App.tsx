@@ -40,6 +40,8 @@ import type {
 } from '@empire/domain';
 const WorldMap = lazy(() => import('./features/map/world-map.tsx'));
 const MarchScene = lazy(() => import('./features/war/march-scene.tsx'));
+// The 3D scenes pull in a large graphics library, so they load when needed.
+const BattleScene = lazy(() => import('./features/war/battle-scene.tsx'));
 import {
   API_BASE_URL,
   DEMO_WORLD_ID,
@@ -68,7 +70,6 @@ import {
   type MarchPlan,
   type WarStart,
 } from './features/war/war-room.js';
-import BattleScene from './features/war/battle-scene.js';
 import NavalScene from './features/war/naval-scene.js';
 import {
   BattleSummary,
@@ -143,6 +144,14 @@ interface SiegeRecord {
     decidedInField: boolean;
   };
   deltas: Record<string, Partial<EmpireEconomy>>;
+}
+
+function SceneLoading() {
+  return (
+    <div className="scene-loading" role="status">
+      Setting the scene…
+    </div>
+  );
 }
 
 function formatYear(year: number): string {
@@ -2143,14 +2152,16 @@ export default function App() {
         />
       ) : null}
       {battleLaunch ? (
-        <BattleScene
-          launch={battleLaunch}
-          onDiscard={() => {
-            setBattleLaunch(null);
-            setWarContext(null);
-          }}
-          onRecord={(battle) => void recordBattle(battleLaunch, battle)}
-        />
+        <Suspense fallback={<SceneLoading />}>
+          <BattleScene
+            launch={battleLaunch}
+            onDiscard={() => {
+              setBattleLaunch(null);
+              setWarContext(null);
+            }}
+            onRecord={(battle) => void recordBattle(battleLaunch, battle)}
+          />
+        </Suspense>
       ) : null}
       {siegeLaunch ? (
         <SiegeScene

@@ -402,15 +402,15 @@ export default function SiegeScene({
     };
     add(
       launch.attacker.empireId,
-      launch.attacker.assessment.goldCost,
-      launch.attacker.assessment.foodNeed,
+      launch.attacker.assessment.goldPaid,
+      launch.attacker.assessment.foodEaten,
       launch.attacker.mobilization.soldiers,
     );
     for (const call of calls) {
       add(
         call.force.empireId,
-        call.assessment.goldCost,
-        call.assessment.foodNeed,
+        call.assessment.goldPaid,
+        call.assessment.foodEaten,
         call.mobilization.soldiers,
       );
     }
@@ -431,6 +431,7 @@ export default function SiegeScene({
       soldiers: callSoldiers,
       cannons,
       distanceKm: option.distanceKm,
+      fieldDays: 42,
     };
     return {
       economy,
@@ -450,9 +451,10 @@ export default function SiegeScene({
       empireId: option.empireId,
       name: option.name,
       color: option.color,
-      soldiers: callSoldiers,
-      cannons: callPlan.mobilization.cannons,
+      soldiers: callPlan.assessment.arriving,
+      cannons: callPlan.assessment.cannons,
       condition: callPlan.assessment.condition,
+      morale: callPlan.assessment.stats.morale,
       supply: supplyWeeks(callPlan.assessment),
     };
     callReinforcements(state, force, option.distanceKm);

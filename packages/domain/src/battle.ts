@@ -6,6 +6,18 @@
  * orders.
  */
 
+import {
+  attackFactor,
+  gunRounds,
+  panicFactor,
+  reloadFactor,
+  startingMorale,
+  tiringFactor,
+  uniformStats,
+  woundFactor,
+  type ArmyStats,
+} from './army.js';
+
 export const UNIT_TYPES = [
   'INFANTRY',
   'CAVALRY',
@@ -17,6 +29,20 @@ export type UnitType = (typeof UNIT_TYPES)[number];
 export type SideId = 'A' | 'B';
 export type Stance = 'ADVANCE' | 'HOLD' | 'RETREAT';
 
+/**
+ * LINE is the all-rounder. SQUARE stops cavalry and cannot be flanked, but is
+ * slow and a gift to cannons. LOOSE halves cannon losses but fights weakly
+ * hand to hand. WEDGE makes a cavalry charge bite deeper.
+ */
+export type Formation = 'LINE' | 'SQUARE' | 'LOOSE' | 'WEDGE';
+
+export function formationsFor(type: UnitType): readonly Formation[] {
+  if (type === 'INFANTRY') return ['LINE', 'SQUARE', 'LOOSE'];
+  if (type === 'ARCHERS') return ['LINE', 'LOOSE'];
+  if (type === 'CAVALRY') return ['LINE', 'WEDGE'];
+  return ['LINE'];
+}
+
 export const FIELD_WIDTH = 1600;
 export const FIELD_HEIGHT = 900;
 const MAX_BATTLE_SECONDS = 1500;
@@ -25,7 +51,10 @@ const BROKEN_RATIO = 0.33;
 const ARCHER_RANGE = 230;
 const CANNON_RANGE = 600;
 const CANNON_RELOAD = 7;
-const CANNON_AMMO = 26;
+/** Below this distance crews switch from round shot to canister. */
+export const CANISTER_RANGE = 170;
+/** How fast a cannonball crosses the field, in field units a second. */
+export const SHOT_SPEED = 620;
 const AI_INTERVAL = 1.5;
 
 export interface ForceSpec {
@@ -39,6 +68,8 @@ export interface ForceSpec {
   cannons: number;
   /** 0-100, from the empire's mobilization assessment. */
   condition: number;
+  /** The six army stats; when missing, `condition` stands in for all of them. */
+  stats?: ArmyStats;
   /** Whether the empire's king rides to war (default true). */
   king?: boolean;
   /** Added to the army's morale at the start (e.g. after a naval bombardment). */
@@ -67,6 +98,8 @@ export interface UnitOrder {
   x?: number;
   y?: number;
   targetId?: number;
+  /** MOVE / HOLD: the direction to face on arrival (radians). */
+  face?: number;
   /** FLANK: which edge to sweep along (top = low y). */
   edge?: 'TOP' | 'BOTTOM';
   /** FLANK: 0 = sweeping round, 1 = striking. */
@@ -89,6 +122,12 @@ export interface BattleUnit {
   morale: number;
   baseMorale: number;
   condition: number;
+  stats: ArmyStats;
+  formation: Formation;
+  /** The luck of the day: some regiments simply have a better one. */
+  fortune: number;
+  /** 0-100: tired men hit softer and move slower; resting restores it. */
+  energy: number;
   state: UnitState;
   goneReason: 'DEAD' | 'FLED' | null;
   order: UnitOrder;
@@ -97,17 +136,32 @@ export interface BattleUnit {
   charge: number;
   killed: number;
   lastHit: number;
+  /** When it last loosed arrows or fired. */
+  lastShot: number;
   engagedWith: number | null;
 }
 
+/** Something worth showing. Scenes consume these by their rising `id`. */
 export interface BattleFx {
-  kind: 'shot' | 'arrow' | 'impact' | 'smoke' | 'clash';
+  id: number;
+  kind: 'shot' | 'canister' | 'arrow' | 'clash' | 'charge';
+  /** The unit that caused it and, for shots, the unit aimed at. */
+  unitId: number;
+  targetId: number;
   x: number;
   y: number;
   x2: number;
   y2: number;
   born: number;
   ttl: number;
+}
+
+/** Cannonballs in the air: they hurt when they land, not when they are fired. */
+interface FlyingShot {
+  lands: number;
+  targetId: number;
+  kills: number;
+  shock: number;
 }
 
 export interface BattleResult {
@@ -132,6 +186,8 @@ export interface BattleState {
   nextAi: Record<SideId, number>;
   startMen: Record<SideId, number>;
   fx: BattleFx[];
+  nextFx: number;
+  shots: FlyingShot[];
   log: { time: number; text: string }[];
   result: BattleResult | null;
   rng: number;
@@ -188,8 +244,25 @@ const MELEE_POWER: Record<UnitType, number> = {
   KING: 2,
 };
 
-const conditionFactor = (condition: number): number =>
-  0.55 + 0.55 * (condition / 100);
+const energyFactor = (energy: number): number => 0.62 + 0.38 * (energy / 100);
+
+/** Everything about a unit's men that decides how hard they hit. */
+function prowess(unit: BattleUnit): number {
+  return (
+    attackFactor(unit.stats) *
+    energyFactor(unit.energy) *
+    (0.8 + 0.23 * (unit.morale / 100)) *
+    unit.fortune
+  );
+}
+
+function addFx(
+  state: BattleState,
+  fx: Omit<BattleFx, 'id' | 'born'> & { born?: number },
+): void {
+  if (state.fx.length > 300) return;
+  state.fx.push({ born: state.time, ...fx, id: state.nextFx++ });
+}
 
 function angleDiff(a: number, b: number): number {
   let d = a - b;
@@ -225,6 +298,7 @@ function spawnSide(
   const yStart = 40;
   const yEnd = FIELD_HEIGHT - 40;
   const span = yEnd - yStart;
+  const fortune = 0.93 + 0.14 * nextRandom(state);
 
   const rows: Record<string, Pending[]> = {
     front: [],
@@ -266,8 +340,9 @@ function spawnSide(
 
   const add = (type: UnitType, item: Pending, x: number, y: number): void => {
     const force = forces[item.forceIndex]!;
+    const stats = force.stats ?? uniformStats(force.condition);
     const morale0 = clamp(
-      45 + 0.5 * force.condition + (force.moraleBonus ?? 0),
+      startingMorale(stats) + (force.moraleBonus ?? 0),
       12,
       98,
     );
@@ -285,14 +360,19 @@ function spawnSide(
       morale: morale0,
       baseMorale: morale0,
       condition: force.condition,
+      stats,
+      formation: 'LINE',
+      fortune: fortune * (0.9 + 0.2 * nextRandom(state)),
+      energy: clamp(40 + stats.stamina * 0.6, 20, 100),
       state: 'ACTIVE',
       goneReason: null,
       order: { kind: 'NONE' },
       cooldown: 2 + nextRandom(state) * 4,
-      ammo: type === 'CANNON' ? CANNON_AMMO : 0,
+      ammo: type === 'CANNON' ? gunRounds(stats) : 0,
       charge: 0,
       killed: 0,
       lastHit: -100,
+      lastShot: -100,
       engagedWith: null,
     });
   };
@@ -370,6 +450,8 @@ export function createBattle(setup: BattleSetup): BattleState {
     nextAi: { A: 0, B: 0 },
     startMen: { A: 0, B: 0 },
     fx: [],
+    nextFx: 1,
+    shots: [],
     log: [],
     result: null,
     rng: hashSeed(setup.seed),
@@ -445,6 +527,129 @@ export function orderType(
   );
 }
 
+export function setFormation(
+  state: BattleState,
+  unitIds: readonly number[],
+  formation: Formation,
+): void {
+  const ids = new Set(unitIds);
+  for (const unit of state.units) {
+    if (ids.has(unit.id) && formationsFor(unit.type).includes(formation)) {
+      unit.formation = formation;
+    }
+  }
+}
+
+const inField = (x: number, y: number): { x: number; y: number } => ({
+  x: clamp(x, 20, FIELD_WIDTH - 20),
+  y: clamp(y, 25, FIELD_HEIGHT - 25),
+});
+
+/** Moves several blocks together, keeping their places relative to each other. */
+export function orderGroupMove(
+  state: BattleState,
+  unitIds: readonly number[],
+  x: number,
+  y: number,
+): void {
+  const ids = new Set(unitIds);
+  const units = state.units.filter(
+    (unit) => ids.has(unit.id) && unit.state === 'ACTIVE',
+  );
+  if (units.length === 0) return;
+  const cx = units.reduce((sum, unit) => sum + unit.x, 0) / units.length;
+  const cy = units.reduce((sum, unit) => sum + unit.y, 0) / units.length;
+  for (const unit of units) {
+    unit.order = {
+      kind: 'MOVE',
+      ...inField(x + unit.x - cx, y + unit.y - cy),
+      phase: 0,
+    };
+  }
+}
+
+const RANK_ORDER: Record<UnitType, number> = {
+  CANNON: 0,
+  INFANTRY: 1,
+  CAVALRY: 2,
+  ARCHERS: 3,
+  KING: 4,
+};
+
+/**
+ * Draws up the chosen blocks along a line from one point to another, in as
+ * many ranks as they need, facing away from the player's right hand: guns in
+ * front, then foot, horse, archers and the king.
+ */
+export function planBattleLine(
+  units: readonly BattleUnit[],
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+): { id: number; x: number; y: number; face: number }[] {
+  const length = Math.max(30, Math.hypot(to.x - from.x, to.y - from.y));
+  const ux = (to.x - from.x) / length;
+  const uy = (to.y - from.y) / length;
+  const face = Math.atan2(-ux, uy);
+  const fx = Math.cos(face);
+  const fy = Math.sin(face);
+  const sorted = [...units].sort(
+    (a, b) =>
+      RANK_ORDER[a.type] - RANK_ORDER[b.type] ||
+      a.x * ux + a.y * uy - (b.x * ux + b.y * uy),
+  );
+  const slots: { id: number; x: number; y: number; face: number }[] = [];
+  let index = 0;
+  let depth = 0;
+  while (index < sorted.length) {
+    const rank: BattleUnit[] = [];
+    let width = 0;
+    while (index < sorted.length) {
+      const next = unitRadius(sorted[index]!) * 2 + 4;
+      if (rank.length > 0 && width + next > length + 6) break;
+      rank.push(sorted[index]!);
+      width += next;
+      index += 1;
+    }
+    rank.sort((a, b) => a.x * ux + a.y * uy - (b.x * ux + b.y * uy));
+    const gap = rank.length > 1 ? length / rank.length : length;
+    rank.forEach((unit, at) => {
+      const along = gap * (at + 0.5);
+      slots.push({
+        id: unit.id,
+        ...inField(
+          from.x + ux * along - fx * depth,
+          from.y + uy * along - fy * depth,
+        ),
+        face,
+      });
+    });
+    depth += Math.max(...rank.map(unitRadius)) * 2 + 8;
+  }
+  return slots;
+}
+
+export function orderBattleLine(
+  state: BattleState,
+  unitIds: readonly number[],
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+): void {
+  const ids = new Set(unitIds);
+  const units = state.units.filter(
+    (unit) => ids.has(unit.id) && unit.state === 'ACTIVE',
+  );
+  for (const slot of planBattleLine(units, from, to)) {
+    const unit = units.find((entry) => entry.id === slot.id)!;
+    unit.order = {
+      kind: 'MOVE',
+      x: slot.x,
+      y: slot.y,
+      face: slot.face,
+      phase: 0,
+    };
+  }
+}
+
 export function unitAt(
   state: BattleState,
   x: number,
@@ -515,13 +720,16 @@ function inflict(
 ): number {
   // Damage is measured in men; a battery is destroyed far more slowly than
   // a block of soldiers is cut down.
-  const scaled = target.type === 'CANNON' ? killedRaw / 150 : killedRaw;
+  const scaled =
+    (target.type === 'CANNON' ? killedRaw / 150 : killedRaw) *
+    woundFactor(target.stats);
   const killed = Math.min(target.count, Math.max(0, scaled));
   if (killed <= 0) return 0;
   target.count -= killed;
   target.killed += killed;
   target.lastHit = state.time;
-  target.morale -= (killed / target.maxCount) * 55 * moraleScale;
+  target.morale -=
+    (killed / target.maxCount) * 55 * moraleScale * panicFactor(target.stats);
   return killed;
 }
 
@@ -535,22 +743,34 @@ function meleeDamage(
     attacker.count *
     MELEE_POWER[attacker.type] *
     0.011 *
-    conditionFactor(attacker.condition) *
+    prowess(attacker) *
     (0.85 + 0.3 * nextRandom(state));
   let moraleScale = 1;
 
   const bearing = Math.atan2(attacker.y - target.y, attacker.x - target.x);
-  const flanked = Math.abs(angleDiff(bearing, target.heading)) > 1.8;
+  const square = target.formation === 'SQUARE';
+  const flanked = !square && Math.abs(angleDiff(bearing, target.heading)) > 1.8;
   if (flanked) {
     power *= 1.8;
     moraleScale = 2;
   }
-  if (attacker.type === 'CAVALRY' && attacker.charge > 0) {
-    power *= target.type === 'INFANTRY' ? 1.6 : 2.2;
-    moraleScale += 0.6;
-  } else if (attacker.type === 'CAVALRY' && target.type === 'INFANTRY') {
-    power *= 0.8;
+  if (attacker.type === 'CAVALRY') {
+    if (square) {
+      power *= 0.55;
+    } else if (attacker.charge > 0) {
+      power *= target.type === 'INFANTRY' ? 1.6 : 2.2;
+      if (attacker.formation === 'WEDGE') power *= 1.3;
+      moraleScale += 0.6;
+    } else if (target.type === 'INFANTRY') {
+      power *= 0.8;
+    }
   }
+  if (attacker.formation === 'SQUARE') {
+    power *= target.type === 'CAVALRY' ? 1.4 : 0.85;
+  }
+  if (attacker.formation === 'LOOSE') power *= 0.82;
+  if (target.formation === 'LOOSE') power *= 1.15;
+  if (target.formation === 'WEDGE') power *= 1.1;
   if (target.type === 'CANNON') power *= 1.6;
   if (target.type === 'ARCHERS') power *= 1.25;
 
@@ -559,14 +779,15 @@ function meleeDamage(
     attacker.baseMorale + 10,
     attacker.morale + dt * 0.6,
   );
-  if (state.fx.length < 260 && nextRandom(state) < 0.08) {
-    state.fx.push({
+  if (nextRandom(state) < 0.12) {
+    addFx(state, {
       kind: 'clash',
+      unitId: attacker.id,
+      targetId: target.id,
       x: (attacker.x + target.x) / 2,
       y: (attacker.y + target.y) / 2,
       x2: 0,
       y2: 0,
-      born: state.time,
       ttl: 0.7,
     });
   }
@@ -580,26 +801,29 @@ function fireArchers(
 ): void {
   const d = distance(archer, target);
   const accuracy = d < ARCHER_RANGE * 0.6 ? 1 : 0.7;
+  archer.lastShot = state.time;
   inflict(
     state,
     target,
     archer.count *
       0.0042 *
-      conditionFactor(archer.condition) *
+      prowess(archer) *
+      (target.formation === 'LOOSE' ? 0.65 : 1) *
       accuracy *
       dt *
       (0.8 + 0.4 * nextRandom(state)),
     0.8,
   );
-  if (nextRandom(state) < 0.05) {
-    state.fx.push({
+  if (nextRandom(state) < 0.07) {
+    addFx(state, {
       kind: 'arrow',
+      unitId: archer.id,
+      targetId: target.id,
       x: archer.x,
       y: archer.y,
       x2: target.x + (nextRandom(state) - 0.5) * 30,
       y2: target.y + (nextRandom(state) - 0.5) * 30,
-      born: state.time,
-      ttl: 0.5,
+      ttl: 1.2,
     });
   }
 }
@@ -610,49 +834,57 @@ function fireCannons(
   target: BattleUnit,
 ): void {
   const d = distance(battery, target);
-  const accuracy = d < 350 ? 1 : 0.75;
+  const canister = d < CANISTER_RANGE;
+  const accuracy = canister ? 1.7 : d < 350 ? 1 : 0.75;
   let kills =
     battery.count *
     (12 + 14 * nextRandom(state)) *
     accuracy *
-    conditionFactor(battery.condition);
+    attackFactor(battery.stats);
   if (target.type === 'CANNON') kills *= 0.4;
   if (target.type === 'CAVALRY') kills *= 0.8;
-  inflict(state, target, kills, 0.5);
-  target.morale -= 3 + Math.min(7, battery.count * 0.4);
-  battery.cooldown = CANNON_RELOAD * (0.9 + 0.2 * nextRandom(state));
+  if (target.formation === 'LOOSE') kills *= 0.5;
+  if (target.formation === 'SQUARE') kills *= 1.5;
+  const flight = canister ? 0.15 : d / SHOT_SPEED;
+  state.shots.push({
+    lands: state.time + flight,
+    targetId: target.id,
+    kills,
+    shock: 3 + Math.min(7, battery.count * 0.4) + (canister ? 2 : 0),
+  });
+  battery.cooldown =
+    CANNON_RELOAD *
+    reloadFactor(battery.stats) *
+    (0.9 + 0.2 * nextRandom(state));
   battery.ammo -= 1;
-  const jitterX = (nextRandom(state) - 0.5) * 24;
-  const jitterY = (nextRandom(state) - 0.5) * 24;
-  state.fx.push(
-    {
-      kind: 'smoke',
-      x: battery.x,
-      y: battery.y,
-      x2: 0,
-      y2: 0,
-      born: state.time,
-      ttl: 2.2,
-    },
-    {
-      kind: 'shot',
-      x: battery.x,
-      y: battery.y,
-      x2: target.x + jitterX,
-      y2: target.y + jitterY,
-      born: state.time,
-      ttl: 0.55,
-    },
-    {
-      kind: 'impact',
-      x: target.x + jitterX,
-      y: target.y + jitterY,
-      x2: 0,
-      y2: 0,
-      born: state.time + 0.5,
-      ttl: 1.2,
-    },
-  );
+  battery.lastShot = state.time;
+  battery.heading = Math.atan2(target.y - battery.y, target.x - battery.x);
+  addFx(state, {
+    kind: canister ? 'canister' : 'shot',
+    unitId: battery.id,
+    targetId: target.id,
+    x: battery.x,
+    y: battery.y,
+    x2: target.x + (nextRandom(state) - 0.5) * 24,
+    y2: target.y + (nextRandom(state) - 0.5) * 24,
+    ttl: flight + 1,
+  });
+}
+
+function landShots(state: BattleState): void {
+  if (state.shots.length === 0) return;
+  const flying: FlyingShot[] = [];
+  for (const shot of state.shots) {
+    if (shot.lands > state.time) {
+      flying.push(shot);
+      continue;
+    }
+    const target = state.units.find((unit) => unit.id === shot.targetId);
+    if (!target || target.state === 'GONE') continue;
+    inflict(state, target, shot.kills, 0.5);
+    target.morale -= shot.shock * panicFactor(target.stats);
+  }
+  state.shots = flying;
 }
 
 function chooseCannonTarget(
@@ -714,8 +946,9 @@ function stepUnit(
 ): void {
   const speed =
     SPEED[unit.type] *
-    (0.7 + 0.3 * (unit.condition / 100)) *
-    (unit.morale < 35 ? 0.85 : 1);
+    (0.72 + 0.28 * (unit.energy / 100)) *
+    (unit.morale < 35 ? 0.85 : 1) *
+    (unit.formation === 'SQUARE' ? 0.4 : 1);
   const radius = unitRadius(unit);
   const order = effectiveOrder(state, unit);
   unit.engagedWith = null;
@@ -833,13 +1066,6 @@ function stepUnit(
   if (contact) {
     unit.engagedWith = contact.id;
     meleeDamage(state, unit, contact, dt);
-    if (
-      unit.type === 'CAVALRY' &&
-      unit.charge === 0 &&
-      contact.state === 'ACTIVE'
-    ) {
-      // charge bonus lasts only for the first clash
-    }
   }
 
   const holdsGround =
@@ -870,14 +1096,39 @@ function stepUnit(
         target
       ) {
         unit.charge = 5;
+        addFx(state, {
+          kind: 'charge',
+          unitId: unit.id,
+          targetId: target.id,
+          x: unit.x,
+          y: unit.y,
+          x2: target.x,
+          y2: target.y,
+          ttl: 2,
+        });
       }
+    } else if (unit.order.kind === 'MOVE') {
+      // Arrived: hold the ground, facing the way the order asked for.
+      unit.order =
+        order.face === undefined
+          ? { kind: 'HOLD' }
+          : { kind: 'HOLD', face: order.face };
     }
   }
   if (!moving && target) {
     turnToward(unit, Math.atan2(target.y - unit.y, target.x - unit.x), dt);
   } else if (!moving && contact) {
     turnToward(unit, Math.atan2(contact.y - unit.y, contact.x - unit.x), dt);
+  } else if (!moving && order.face !== undefined) {
+    turnToward(unit, order.face, dt);
   }
+
+  // Men tire as they march and fight, and recover when they stand easy.
+  const tiring = tiringFactor(unit.stats);
+  if (contact) unit.energy -= 0.42 * tiring * dt;
+  else if (moving) unit.energy -= (unit.charge > 0 ? 0.5 : 0.1) * tiring * dt;
+  else unit.energy += (0.5 + 0.5 * (unit.stats.health / 100)) * dt;
+  unit.energy = clamp(unit.energy, 5, 100);
   unit.x = clamp(unit.x, -120, FIELD_WIDTH + 120);
   unit.y = clamp(unit.y, 10, FIELD_HEIGHT - 10);
 }
@@ -940,19 +1191,32 @@ function kingFalls(
 }
 
 function updateMorale(state: BattleState, dt: number): void {
+  const foes: Record<SideId, BattleUnit[]> = {
+    A: activeEnemies(state, 'A'),
+    B: activeEnemies(state, 'B'),
+  };
+  const kings = state.units.filter(
+    (unit) => unit.type === 'KING' && unit.state === 'ACTIVE',
+  );
   for (const unit of state.units) {
     if (unit.state !== 'ACTIVE') continue;
-    const enemies = activeEnemies(state, unit.side);
+    const enemies = foes[unit.side];
     const safe =
       state.time - unit.lastHit > 4 &&
-      !enemies.some((enemy) => distance(unit, enemy) < 140);
-    if (safe) unit.morale = Math.min(unit.baseMorale, unit.morale + 1.2 * dt);
+      !enemies.some(
+        (enemy) => enemy.state === 'ACTIVE' && distance(unit, enemy) < 140,
+      );
+    if (safe) {
+      unit.morale = Math.min(
+        unit.baseMorale,
+        unit.morale + (0.7 + 0.65 * (unit.stats.health / 100)) * dt,
+      );
+    }
     // Soldiers fight harder in sight of their king.
     if (
       unit.type !== 'KING' &&
-      state.units.some(
+      kings.some(
         (king) =>
-          king.type === 'KING' &&
           king.state === 'ACTIVE' &&
           king.side === unit.side &&
           king.forceIndex === unit.forceIndex &&
@@ -1114,7 +1378,7 @@ function aiThink(state: BattleState, side: SideId): void {
   else if (
     side === 'B' &&
     closest > 330 &&
-    (ownCannons > enemyCannons || ownMen < enemyMen * 0.7)
+    (ownCannons > enemyCannons * 1.25 + 1 || ownMen < enemyMen * 0.7)
   )
     stance = 'HOLD';
   if (state.stance[side] !== stance) {
@@ -1165,9 +1429,23 @@ function aiThink(state: BattleState, side: SideId): void {
             unit.order = { kind: 'GUARD', targetId: king.id };
           });
       }
-    } else if (king.order.kind === 'MOVE') {
+    } else if (king.order.kind !== 'NONE') {
       king.order = { kind: 'NONE' };
     }
+  }
+
+  // Foot soldiers close up against horsemen and spread out under cannon fire.
+  const enemyHorse = enemies.filter((enemy) => enemy.type === 'CAVALRY');
+  for (const foot of own.filter((unit) => unit.type === 'INFANTRY')) {
+    const closestFoe = nearest(foot, enemies);
+    const gap = closestFoe ? distance(foot, closestFoe) : Infinity;
+    const horse = nearest(foot, enemyHorse);
+    foot.formation =
+      horse && distance(foot, horse) < 130 && closestFoe === horse
+        ? 'SQUARE'
+        : enemyCannons > 0 && gap > 260 && gap < CANNON_RANGE + 80
+          ? 'LOOSE'
+          : 'LINE';
   }
 
   // Cavalry hunts guns and archers, sweeping round the flank when it can.
@@ -1230,6 +1508,7 @@ export function stepBattle(state: BattleState, dt: number): void {
     if (unit.state !== 'ACTIVE') continue;
     stepUnit(state, unit, byEnemy[unit.side], dt);
   }
+  landShots(state);
   separate(state);
   updateMorale(state, dt);
   moveRouters(state, dt);
@@ -1320,6 +1599,7 @@ export function sideSummary(
   routedMen: number;
   cannons: number;
   averageMorale: number;
+  averageEnergy: number;
   kingsAlive: number;
   kingsTotal: number;
 } {
@@ -1343,6 +1623,10 @@ export function sideSummary(
     ),
     kingsTotal: units.filter((unit) => unit.type === 'KING').length,
     kingsAlive: active.filter((unit) => unit.type === 'KING').length,
+    averageEnergy: Math.round(
+      active.reduce((sum, unit) => sum + unit.energy * unit.count, 0) /
+        weighted,
+    ),
     averageMorale: Math.round(
       active.reduce((sum, unit) => sum + unit.morale * unit.count, 0) /
         weighted,

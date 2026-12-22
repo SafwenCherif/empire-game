@@ -12,7 +12,9 @@ import {
   geometryCentroid,
   randomPointInGeometry,
   haversineKm,
+  suggestArmy,
   type EmpireEconomy,
+  type Mobilization,
 } from './index.js';
 import type { WorldEvent } from './models.js';
 
@@ -86,6 +88,28 @@ describe('economiesAt', () => {
   });
 });
 
+describe('peace', () => {
+  it('restores readiness and men up to the level the player set', () => {
+    const events = [
+      event({
+        year: 1100,
+        targetEmpireId: 'a',
+        metadata: economySetMetadata(rich),
+      }),
+      event({
+        year: 1100,
+        metadata: economyDeltaMetadata({
+          a: { readiness: -30, manpower: -40 },
+        }),
+      }),
+    ];
+    expect(economiesAt(events, ['a'], 1100).a!.readiness).toBe(60);
+    expect(economiesAt(events, ['a'], 1102).a!.readiness).toBe(74);
+    expect(economiesAt(events, ['a'], 1120).a!.readiness).toBe(90);
+    expect(economiesAt(events, ['a'], 1120).a!.manpower).toBe(300);
+  });
+});
+
 describe('assessMobilization', () => {
   it('is healthy for a rich empire raising a modest army', () => {
     const result = assessMobilization(rich, {
@@ -98,16 +122,98 @@ describe('assessMobilization', () => {
     expect(result.foodShortfall).toBe(0);
   });
 
-  it('wrecks a poor empire that raises a huge army far from home', () => {
-    const poor: EmpireEconomy = { ...DEFAULT_ECONOMY, cannons: 5 };
+  const poor: EmpireEconomy = {
+    treasury: 800,
+    income: 100,
+    food: 150,
+    harvest: 60,
+    manpower: 80,
+    readiness: 45,
+    cannons: 6,
+  };
+
+  it('wrecks a poor empire that raises everyone far from home', () => {
     const result = assessMobilization(poor, {
       soldiers: 80,
-      cannons: 20,
-      distanceKm: 800,
+      cannons: 6,
+      distanceKm: 700,
     });
-    expect(result.condition).toBeLessThan(35);
+    expect(result.condition).toBeLessThan(40);
     expect(result.goldShortfall).toBeGreaterThan(0);
+    expect(result.foodShortfall).toBeGreaterThan(0);
+    expect(result.arriving).toBeLessThan(75);
     expect(result.warnings.some((w) => w.level === 'danger')).toBe(true);
+    const modest = assessMobilization(poor, {
+      soldiers: 20,
+      cannons: 2,
+      distanceKm: 60,
+      homeSoil: true,
+    });
+    expect(modest.condition).toBeGreaterThan(result.condition + 25);
+  });
+
+  it('never raises more men than the realm has', () => {
+    const result = assessMobilization(poor, {
+      soldiers: 500,
+      cannons: 0,
+      distanceKm: 0,
+    });
+    expect(result.soldiers).toBe(80);
+  });
+
+  it('makes every kilometre, day of rest and meal count', () => {
+    const at = (extra: Partial<Mobilization>) =>
+      assessMobilization(rich, {
+        soldiers: 60,
+        cannons: 10,
+        distanceKm: 600,
+        ...extra,
+      });
+    const base = at({});
+    expect(at({ distanceKm: 1500 }).stats.stamina).toBeLessThan(
+      base.stats.stamina,
+    );
+    expect(at({ distanceKm: 1500 }).arriving).toBeLessThan(base.arriving);
+    expect(at({ distanceKm: 1500 }).foodNeed).toBeGreaterThan(base.foodNeed);
+    expect(at({ restDays: 6 }).stats.stamina).toBeGreaterThan(
+      base.stats.stamina,
+    );
+    expect(at({ pace: 'FORCED' }).marchDays).toBeLessThan(base.marchDays);
+    expect(at({ pace: 'FORCED' }).stats.stamina).toBeLessThan(
+      base.stats.stamina,
+    );
+    expect(at({ rations: 'HALF' }).stats.nourishment).toBeLessThan(
+      base.stats.nourishment - 25,
+    );
+    expect(at({ pay: 'NONE' }).stats.morale).toBeLessThan(base.stats.morale);
+    expect(at({ soldiers: 200 }).kmPerDay).toBeLessThan(base.kmPerDay);
+    expect(at({ soldiers: 200 }).stats.training).toBeLessThan(
+      base.stats.training,
+    );
+  });
+
+  it('lets the player override any stat by hand', () => {
+    const result = assessMobilization(poor, {
+      soldiers: 40,
+      cannons: 0,
+      distanceKm: 400,
+      overrides: { morale: 95 },
+    });
+    expect(result.stats.morale).toBe(95);
+    expect(result.calculated.morale).toBeLessThan(80);
+    expect(result.stats.training).toBe(result.calculated.training);
+  });
+
+  it('suggests armies the realm can afford', () => {
+    for (const economy of [rich, poor, DEFAULT_ECONOMY]) {
+      const plan = suggestArmy(economy, 400, 'BALANCED');
+      const result = assessMobilization(economy, { ...plan, distanceKm: 400 });
+      expect(result.goldShortfall).toBe(0);
+      expect(result.foodShortfall).toBe(0);
+      const elite = suggestArmy(economy, 400, 'ELITE');
+      const mass = suggestArmy(economy, 400, 'MASS');
+      expect(elite.soldiers).toBeLessThan(mass.soldiers);
+    }
   });
 
   it('never fields more cannons than the arsenal holds', () => {

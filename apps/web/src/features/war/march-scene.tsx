@@ -7,7 +7,7 @@ import {
   ScaleControl,
 } from 'maplibre-gl';
 import type { FeatureCollection, LineString } from 'geojson';
-import { haversineKm, type Position } from '@empire/domain';
+import { haversineKm, marchSpeedKmPerDay, type Position } from '@empire/domain';
 import { BASE_MAP_STYLE } from '../map/base-style.js';
 import { isOnLand } from '../map/land-clip.js';
 import type { BattleLaunch, MarchPlan } from './war-room.js';
@@ -22,8 +22,6 @@ type Step = 'PICK' | 'MARCH' | 'ARRIVED';
 
 const LINES = 'march-lines';
 const TRAILS = 'march-trails';
-/** An army covers this many kilometres a day. */
-const KM_PER_DAY = 28;
 /** The whole march plays in about this many seconds. */
 const MARCH_SECONDS = 11;
 
@@ -100,8 +98,14 @@ export default function MarchScene({
         : [],
     [armies, place],
   );
-  const longest = Math.max(1, ...distances);
-  const totalDays = Math.ceil(longest / KM_PER_DAY);
+  // Big armies with many guns crawl; small ones arrive first and wait.
+  const speeds = armies.map((army) =>
+    marchSpeedKmPerDay(army.soldiers, army.cannons, army.pace),
+  );
+  const totalDays = Math.max(
+    1,
+    ...distances.map((km, index) => Math.ceil(km / speeds[index]!)),
+  );
 
   // Map set-up --------------------------------------------------------------
   useEffect(() => {
@@ -258,7 +262,10 @@ export default function MarchScene({
       const days = eased * totalDays;
       setDay(Math.floor(days));
       const progressOf = (index: number): number =>
-        Math.min(1, (days * KM_PER_DAY) / Math.max(1, distances[index] ?? 1));
+        Math.min(
+          1,
+          (days * speeds[index]!) / Math.max(1, distances[index] ?? 1),
+        );
       const source = map.getSource(TRAILS);
       if (source instanceof GeoJSONSource) {
         source.setData(lineCollection(lines, progressOf));
@@ -338,8 +345,8 @@ export default function MarchScene({
             {step === 'PICK' ? (
               <p className="muted-copy">
                 Click the map to choose where the armies will meet. Each army
-                marches from its capital ({KM_PER_DAY} km a day); a longer march
-                wears the troops down before the battle.{' '}
+                marches from its capital: big armies with many guns are slow,
+                and a longer march wears the troops down before the battle.{' '}
                 {plan.naval ? 'A fleet will sail with the attackers. ' : ''}
               </p>
             ) : null}
@@ -361,7 +368,7 @@ export default function MarchScene({
                   </span>
                   <b>
                     {place
-                      ? `${Math.round(distances[index] ?? 0)} km · ${Math.ceil((distances[index] ?? 0) / KM_PER_DAY)} days`
+                      ? `${Math.round(distances[index] ?? 0)} km · ${Math.ceil((distances[index] ?? 0) / speeds[index]!)} days (${Math.round(speeds[index]!)} km a day)`
                       : '—'}
                   </b>
                 </li>

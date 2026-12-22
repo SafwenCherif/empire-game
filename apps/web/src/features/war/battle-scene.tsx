@@ -5,44 +5,78 @@ import {
   createBattle,
   declareVictory,
   forceOutcomes,
+  formationsFor,
+  orderBattleLine,
+  orderGroupMove,
   orderType,
   orderUnits,
+  setFormation,
   setStance,
   sideSummary,
   stepBattle,
   unitAt,
   type BattleState,
+  type BattleUnit,
+  type Formation,
   type SideId,
   type Stance,
   type UnitType,
 } from '@empire/domain';
-import {
-  createLayers,
-  drawBattle,
-  type BattleLayers,
-} from './battle-render.js';
+import { BattleView, type Point } from './battle-view.js';
+import { TroopIcon } from './troop-icons.js';
 import type { BattleLaunch } from './war-room.js';
+import './battle.css';
+
+type Command = 'A' | 'B' | 'BOTH' | 'NONE';
 
 interface BattleSceneProps {
   launch: BattleLaunch;
   /** Which side(s) you command at the start (default: the attackers). */
-  initialCommand?: 'A' | 'B' | 'BOTH' | 'NONE';
+  initialCommand?: Command;
   recordLabel?: string;
   discardLabel?: string;
   onRecord: (state: BattleState) => void;
   onDiscard: () => void;
 }
 
-type Command = 'A' | 'B' | 'BOTH' | 'NONE';
-
 const STEP = 0.1;
-const TYPE_LABELS: Record<UnitType, string> = {
-  INFANTRY: 'Infantry',
-  CAVALRY: 'Cavalry',
-  ARCHERS: 'Archers',
-  CANNON: 'Cannons',
-  KING: 'King',
+const SPEEDS = [0.5, 1, 2, 4];
+const CARD_TYPES: readonly { type: UnitType; label: string }[] = [
+  { type: 'INFANTRY', label: 'Infantry' },
+  { type: 'ARCHERS', label: 'Archers' },
+  { type: 'CAVALRY', label: 'Cavalry' },
+  { type: 'CANNON', label: 'Cannons' },
+  { type: 'KING', label: 'King' },
+];
+const FORMATIONS: Record<Formation, { label: string; hint: string }> = {
+  LINE: { label: 'Line', hint: 'The all-rounder.' },
+  SQUARE: {
+    label: 'Square',
+    hint: 'Stops cavalry and cannot be flanked. Slow, and an easy target for cannons.',
+  },
+  LOOSE: {
+    label: 'Loose',
+    hint: 'Halves losses to cannons, but fights weakly hand to hand.',
+  },
+  WEDGE: { label: 'Wedge', hint: 'Makes the charge bite deeper.' },
 };
+const STANCES: readonly { stance: Stance; label: string; hint: string }[] = [
+  {
+    stance: 'ADVANCE',
+    label: 'Advance',
+    hint: 'Everyone without orders attacks.',
+  },
+  {
+    stance: 'HOLD',
+    label: 'Hold',
+    hint: 'Everyone without orders stands and recovers.',
+  },
+  {
+    stance: 'RETREAT',
+    label: 'Retreat',
+    hint: 'Leave the field and save the army.',
+  },
+];
 const REASONS = {
   ROUT: 'The beaten army broke and fled the field.',
   WITHDRAWAL: 'The beaten army withdrew from the field.',
@@ -52,14 +86,23 @@ const REASONS = {
   KING_SLAIN: 'The king was slain and his host dissolved in panic.',
 } as const;
 
-function thousands(value: number): string {
-  return `${(Math.round(value / 100) / 10).toFixed(1)}k`;
-}
+const thousands = (value: number): string =>
+  `${(Math.round(value / 100) / 10).toFixed(1)}k`;
 
 function formatClock(seconds: number): string {
   const total = Math.floor(seconds);
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
+
+const average = (
+  units: readonly BattleUnit[],
+  pick: (unit: BattleUnit) => number,
+): number => {
+  const weight = units.reduce((sum, unit) => sum + unit.count, 0);
+  return weight > 0
+    ? units.reduce((sum, unit) => sum + pick(unit) * unit.count, 0) / weight
+    : 0;
+};
 
 export default function BattleScene({
   launch,
@@ -72,25 +115,30 @@ export default function BattleScene({
   const stateRef = useRef<BattleState | null>(null);
   if (!stateRef.current) stateRef.current = createBattle(launch.setup);
   const state = stateRef.current;
-  const layersRef = useRef<BattleLayers | null>(null);
-  if (!layersRef.current) layersRef.current = createLayers(state.rng);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const overlayRef = useRef<HTMLCanvasElement>(null);
+  const minimapRef = useRef<HTMLCanvasElement>(null);
+  const viewRef = useRef<BattleView | null>(null);
 
   const [paused, setPaused] = useState(true);
-  const [speed, setSpeed] = useState(2);
+  const [speed, setSpeed] = useState(1);
   const [command, setCommand] = useState<Command>(initialCommand);
-  const [activeSide, setActiveSide] = useState<SideId>('A');
+  const [activeSide, setActiveSide] = useState<SideId>(
+    initialCommand === 'B' ? 'B' : 'A',
+  );
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
-  const [hoverId, setHoverId] = useState<number | null>(null);
   const [focusId, setFocusId] = useState<number | null>(null);
+  const [plates, setPlates] = useState(true);
+  const [cinema, setCinema] = useState(false);
+  const [inset, setInset] = useState(true);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [, setTick] = useState(0);
 
   const pausedRef = useRef(paused);
   const speedRef = useRef(speed);
-  const viewRef = useRef({ selected, hoverId, focusId });
   pausedRef.current = paused;
   speedRef.current = speed;
-  viewRef.current = { selected, hoverId, focusId };
 
   const commanded: Record<SideId, boolean> = {
     A: command === 'A' || command === 'BOTH',
@@ -98,7 +146,7 @@ export default function BattleScene({
   };
   state.ai.A = !commanded.A;
   state.ai.B = !commanded.B;
-  const controlledSide: SideId | null = commanded[activeSide]
+  const side: SideId | null = commanded[activeSide]
     ? activeSide
     : commanded.A
       ? 'A'
@@ -106,603 +154,828 @@ export default function BattleScene({
         ? 'B'
         : null;
 
-  const sideNames = useMemo(
+  const names = useMemo(
     () => ({
       A: launch.setup.attackers.map((force) => force.name).join(' + '),
       B: launch.setup.defenders.map((force) => force.name).join(' + '),
     }),
     [launch],
   );
-
-  // Simulation + render loop.
-  useEffect(() => {
-    let raf = 0;
-    let last = performance.now();
-    let accumulator = 0;
-    const ctx = canvasRef.current?.getContext('2d');
-    const frame = (now: number): void => {
-      const dt = Math.min(0.1, (now - last) / 1000);
-      last = now;
-      const live = !state.result || state.time < state.result.time + 8;
-      if (!pausedRef.current && live) {
-        accumulator += dt * speedRef.current;
-        let guard = 0;
-        while (accumulator >= STEP && guard < 40) {
-          stepBattle(state, STEP);
-          accumulator -= STEP;
-          guard += 1;
-        }
-      }
-      if (ctx) drawBattle(ctx, layersRef.current!, state, viewRef.current);
-      raf = requestAnimationFrame(frame);
-    };
-    raf = requestAnimationFrame(frame);
-    const hud = window.setInterval(() => setTick((value) => value + 1), 250);
-    return () => {
-      cancelAnimationFrame(raf);
-      window.clearInterval(hud);
-    };
-  }, [state]);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent): void => {
-      if (
-        event.target instanceof HTMLElement &&
-        ['INPUT', 'SELECT', 'TEXTAREA'].includes(event.target.tagName)
-      ) {
-        return;
-      }
-      if (event.key === ' ') {
-        event.preventDefault();
-        setPaused((value) => !value);
-      } else if (event.key === '1' || event.key === '2' || event.key === '4') {
-        setSpeed(Number(event.key));
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
-
-  const toField = (
-    event: React.MouseEvent<HTMLCanvasElement>,
-  ): { x: number; y: number } => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    return {
-      x: ((event.clientX - rect.left) * FIELD_WIDTH) / rect.width,
-      y: ((event.clientY - rect.top) * FIELD_HEIGHT) / rect.height,
-    };
+  const colors = {
+    A: launch.setup.attackers[0]?.color ?? '#999',
+    B: launch.setup.defenders[0]?.color ?? '#999',
   };
 
-  const selectedUnits = state.units.filter(
+  // The view owns the frame loop; the page only refreshes its panels.
+  useEffect(() => {
+    let left = 0;
+    let view: BattleView;
+    try {
+      view = new BattleView(
+        canvasRef.current!,
+        overlayRef.current!,
+        state,
+        (dt) => {
+          if (pausedRef.current) return 0;
+          if (state.result && state.time > state.result.time + 9) return 0;
+          const passed = dt * speedRef.current;
+          left += passed;
+          for (let guard = 0; left >= STEP && guard < 12; guard += 1) {
+            stepBattle(state, STEP);
+            left -= STEP;
+          }
+          left = Math.min(left, STEP);
+          return passed;
+        },
+        initialCommand === 'B' ? 'B' : initialCommand === 'NONE' ? null : 'A',
+      );
+    } catch (error) {
+      setFailed(error instanceof Error ? error.message : 'Unknown error');
+      return;
+    }
+    viewRef.current = view;
+    const panels = window.setInterval(() => {
+      setTick((value) => value + 1);
+      if (minimapRef.current) view.drawMinimap(minimapRef.current);
+    }, 180);
+    return () => {
+      window.clearInterval(panels);
+      viewRef.current = null;
+      view.dispose();
+    };
+  }, [state, initialCommand]);
+
+  const view = viewRef.current;
+  if (view) {
+    view.ui.selected = selected;
+    view.ui.focusId = focusId;
+    view.ui.showPlates = plates;
+    view.insetEnabled = inset;
+    view.cinema = cinema;
+  }
+
+  // Sub-scene window: keep the renderer's rectangle on top of the frame.
+  const insetRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    let raf = 0;
+    const track = (): void => {
+      const current = viewRef.current;
+      const frame = insetRef.current;
+      const canvas = canvasRef.current;
+      if (current) {
+        if (frame && canvas && current.subScene && !current.cinema) {
+          const a = canvas.getBoundingClientRect();
+          const b = frame.getBoundingClientRect();
+          current.stage.inset = {
+            x: b.left - a.left + 2,
+            y: b.top - a.top + 2,
+            width: Math.max(1, b.width - 4),
+            height: Math.max(1, b.height - 4),
+            shot: current.subScene.shot,
+          };
+        } else current.stage.inset = null;
+      }
+      raf = requestAnimationFrame(track);
+    };
+    raf = requestAnimationFrame(track);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  const chosen = state.units.filter(
     (unit) =>
       selected.has(unit.id) && unit.state === 'ACTIVE' && commanded[unit.side],
   );
+  const ids = chosen.map((unit) => unit.id);
+  const mine = side
+    ? state.units.filter(
+        (unit) => unit.side === side && unit.state === 'ACTIVE',
+      )
+    : [];
+  const kings = mine.filter((unit) => unit.type === 'KING');
+  const kingOf =
+    kings.find((king) => king.forceIndex === chosen[0]?.forceIndex) ?? kings[0];
+  const focus =
+    focusId === null
+      ? undefined
+      : state.units.find((unit) => unit.id === focusId);
+  const result = state.result;
+  const settled = result !== null && state.time >= result.time + 3.5;
 
-  const onClick = (event: React.MouseEvent<HTMLCanvasElement>): void => {
-    const { x, y } = toField(event);
-    const unit = unitAt(state, x, y, 8);
-    if (!unit || unit.state === 'GONE') {
-      setSelected(new Set());
-      setFocusId(null);
-      return;
-    }
-    if (commanded[unit.side]) {
-      setActiveSide(unit.side);
-      const next = new Set(event.shiftKey ? selected : []);
-      if (event.shiftKey && next.has(unit.id)) next.delete(unit.id);
-      else next.add(unit.id);
-      setSelected(next);
-    } else {
-      setFocusId(unit.id);
-    }
-  };
-
-  const onContext = (event: React.MouseEvent<HTMLCanvasElement>): void => {
-    event.preventDefault();
-    if (selectedUnits.length === 0) return;
-    const { x, y } = toField(event);
-    const hit = unitAt(state, x, y, 8);
-    const ids = selectedUnits.map((unit) => unit.id);
-    if (
-      hit &&
-      hit.type === 'KING' &&
-      hit.side === selectedUnits[0]!.side &&
-      hit.state === 'ACTIVE'
-    ) {
-      // Right-click your own king: guard him (Shift: ride out with him).
+  const selectWhere = (
+    test: (unit: BattleUnit) => boolean,
+    add = false,
+  ): void =>
+    setSelected(
+      new Set([
+        ...(add ? selected : []),
+        ...mine.filter(test).map((unit) => unit.id),
+      ]),
+    );
+  const guard = (kind: 'GUARD' | 'ESCORT'): void => {
+    if (kingOf) {
       orderUnits(
         state,
-        ids.filter((id) => id !== hit.id),
-        { kind: event.shiftKey ? 'ESCORT' : 'GUARD', targetId: hit.id },
+        ids.filter((id) => id !== kingOf.id),
+        { kind, targetId: kingOf.id },
       );
-    } else if (
-      hit &&
-      hit.side !== selectedUnits[0]!.side &&
-      hit.state === 'ACTIVE'
-    ) {
-      orderUnits(state, ids, { kind: 'ATTACK', targetId: hit.id });
-      setFocusId(hit.id);
-    } else {
-      orderUnits(state, ids, { kind: 'MOVE', x, y });
     }
   };
 
-  const onMove = (event: React.MouseEvent<HTMLCanvasElement>): void => {
-    const { x, y } = toField(event);
-    const unit = unitAt(state, x, y, 8);
-    setHoverId(unit && unit.state !== 'GONE' ? unit.id : null);
+  // ---------------------------------------------------------------- pointer
+  const drag = useRef<{
+    button: number;
+    start: Point;
+    last: Point;
+    field: Point | null;
+    moved: boolean;
+  } | null>(null);
+
+  const local = (event: React.PointerEvent | React.WheelEvent): Point => {
+    const rect = canvasRef.current!.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  };
+  const unitUnder = (point: Point): BattleUnit | null => {
+    if (!view) return null;
+    const plate = view.plateAt(point.x, point.y);
+    if (plate !== null)
+      return state.units.find((unit) => unit.id === plate) ?? null;
+    const at = view.fieldAt(point.x, point.y);
+    return at ? unitAt(state, at.x, at.y, 6) : null;
   };
 
-  const selectType = (side: SideId, type: UnitType): void => {
-    setSelected(
-      new Set(
-        state.units
-          .filter(
-            (unit) =>
-              unit.side === side &&
-              unit.state === 'ACTIVE' &&
-              unit.type === type,
-          )
-          .map((unit) => unit.id),
-      ),
-    );
+  const onPointerDown = (event: React.PointerEvent): void => {
+    if (!view) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const start = local(event);
+    drag.current = {
+      button: event.button,
+      start,
+      last: start,
+      field: view.fieldAt(start.x, start.y),
+      moved: false,
+    };
   };
 
-  const kingFor = (side: SideId) => {
-    const kings = state.units.filter(
-      (unit) =>
-        unit.side === side && unit.type === 'KING' && unit.state === 'ACTIVE',
-    );
-    const first = selectedUnits[0];
-    return (
-      (first
-        ? kings.find((king) => king.forceIndex === first.forceIndex)
-        : undefined) ?? kings[0]
-    );
-  };
-  const kingsOf = (side: SideId) =>
-    state.units.filter(
-      (unit) =>
-        unit.side === side && unit.type === 'KING' && unit.state === 'ACTIVE',
-    );
-  const focusUnit =
-    focusId !== null
-      ? state.units.find((unit) => unit.id === focusId)
-      : undefined;
-  const result = state.result;
-  const summaryA = sideSummary(state, 'A');
-  const summaryB = sideSummary(state, 'B');
-  const winnerName = result
-    ? result.winner === 'DRAW'
-      ? 'A bloody draw'
-      : `Victory for ${sideNames[result.winner]}`
-    : '';
-  const settled = result !== null && state.time >= result.time + 3;
-
-  const sideHud = (side: SideId): React.ReactNode => {
-    const summary = side === 'A' ? summaryA : summaryB;
-    const fraction =
-      summary.startMen > 0 ? summary.activeMen / summary.startMen : 0;
-    const force = launch.setup[side === 'A' ? 'attackers' : 'defenders'];
-    return (
-      <div className={`battle-side battle-side-${side}`}>
-        <div className="battle-side-title">
-          <span
-            className="empire-swatch"
-            style={{ backgroundColor: force[0]?.color }}
-          />
-          <strong>{side === 'A' ? 'Attackers' : 'Defenders'}</strong>
-          <em>
-            {sideNames[side]}
-            {commanded[side] ? ' · you' : ' · AI'}
-          </em>
-        </div>
-        <div className="siege-bar">
-          <i style={{ width: `${Math.round(fraction * 100)}%` }} />
-        </div>
-        <div className="battle-side-stats">
-          <span>
-            {thousands(summary.activeMen)} / {thousands(summary.startMen)}{' '}
-            fighting
-          </span>
-          <span>{thousands(summary.routedMen)} fleeing</span>
-          <span>{summary.cannons} cannons</span>
-          <span>
-            {'\u265A'} {summary.kingsAlive}/{summary.kingsTotal} king
-            {summary.kingsTotal === 1 ? '' : 's'}
-          </span>
-          <span>morale {summary.averageMorale}</span>
-        </div>
-      </div>
-    );
+  const onPointerMove = (event: React.PointerEvent): void => {
+    if (!view) return;
+    const point = local(event);
+    const held = drag.current;
+    if (!held) {
+      const unit = unitUnder(point);
+      view.ui.hoverId = unit && unit.state === 'ACTIVE' ? unit.id : null;
+      return;
+    }
+    if (Math.hypot(point.x - held.start.x, point.y - held.start.y) > 6)
+      held.moved = true;
+    if (!held.moved) return;
+    if (held.button === 1) {
+      view.turn(
+        (point.x - held.last.x) * -0.0052,
+        (point.y - held.last.y) * 0.004,
+      );
+    } else if (held.button === 0 && side) {
+      view.ui.band = { from: held.start, to: point };
+    } else if (held.button === 0) {
+      view.turn(
+        (point.x - held.last.x) * -0.0052,
+        (point.y - held.last.y) * 0.004,
+      );
+    } else if (held.button === 2 && held.field && ids.length > 0) {
+      const to = view.fieldAt(point.x, point.y);
+      if (to) view.ui.line = { from: held.field, to };
+    }
+    held.last = point;
   };
 
-  const selectedIds = selectedUnits.map((unit) => unit.id);
+  const onPointerUp = (event: React.PointerEvent): void => {
+    const held = drag.current;
+    drag.current = null;
+    if (!view || !held) return;
+    const point = local(event);
+    const { band, line } = view.ui;
+    view.ui.band = null;
+    view.ui.line = null;
+    if (held.button === 0 && band) {
+      const inside = new Set(view.unitsIn(band.from, band.to));
+      selectWhere((unit) => inside.has(unit.id), event.shiftKey);
+      return;
+    }
+    if (held.button === 0 && !held.moved) {
+      const unit = unitUnder(point);
+      if (!unit || unit.state !== 'ACTIVE') {
+        if (!event.shiftKey) setSelected(new Set());
+        setFocusId(null);
+      } else if (commanded[unit.side]) {
+        setActiveSide(unit.side);
+        if (event.detail >= 2) {
+          setSelected(
+            new Set(
+              state.units
+                .filter(
+                  (other) =>
+                    other.side === unit.side &&
+                    other.type === unit.type &&
+                    other.state === 'ACTIVE',
+                )
+                .map((other) => other.id),
+            ),
+          );
+        } else {
+          const next = new Set(event.shiftKey ? selected : []);
+          if (event.shiftKey && next.has(unit.id)) next.delete(unit.id);
+          else next.add(unit.id);
+          setSelected(next);
+        }
+      } else {
+        setFocusId(unit.id);
+      }
+      return;
+    }
+    if (held.button !== 2 || ids.length === 0) return;
+    if (held.moved && line) {
+      orderBattleLine(state, ids, line.from, line.to);
+      return;
+    }
+    const unit = unitUnder(point);
+    if (unit && unit.state === 'ACTIVE' && unit.side !== chosen[0]!.side) {
+      orderUnits(state, ids, { kind: 'ATTACK', targetId: unit.id });
+      setFocusId(unit.id);
+    } else if (unit?.type === 'KING' && unit.state === 'ACTIVE') {
+      guard(event.shiftKey ? 'ESCORT' : 'GUARD');
+    } else {
+      const at = view.fieldAt(point.x, point.y);
+      if (at) orderGroupMove(state, ids, at.x, at.y);
+    }
+  };
+
+  // --------------------------------------------------------------- keyboard
+  const keys = useRef(new Set<string>());
+  const shortcuts = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  shortcuts.current = (event) => {
+    const key = event.key.toLowerCase();
+    const type = CARD_TYPES[Number(key) - 1]?.type;
+    if (key === ' ') setPaused((value) => !value);
+    else if (event.ctrlKey && key === 'a')
+      selectWhere((unit) => unit.type !== 'KING');
+    else if (type) selectWhere((unit) => unit.type === type, event.shiftKey);
+    else if (key === '+' || key === '=')
+      setSpeed(
+        (value) =>
+          SPEEDS[Math.min(SPEEDS.length - 1, SPEEDS.indexOf(value) + 1)]!,
+      );
+    else if (key === '-')
+      setSpeed((value) => SPEEDS[Math.max(0, SPEEDS.indexOf(value) - 1)]!);
+    else if (key === 'h') orderUnits(state, ids, { kind: 'HOLD' });
+    else if (key === 'f') orderUnits(state, ids, { kind: 'ATTACK' });
+    else if (key === 'g') guard('GUARD');
+    else if (key === 'c') setCinema((value) => !value);
+    else if (key === 'escape') {
+      setSelected(new Set());
+      setCinema(false);
+      setHelpOpen(false);
+    } else return;
+    event.preventDefault();
+  };
+  useEffect(() => {
+    const typing = (event: KeyboardEvent): boolean =>
+      event.target instanceof HTMLElement &&
+      ['INPUT', 'SELECT', 'TEXTAREA'].includes(event.target.tagName);
+    const held = keys.current;
+    const down = (event: KeyboardEvent): void => {
+      if (typing(event)) return;
+      held.add(event.key.toLowerCase());
+      shortcuts.current(event);
+    };
+    const up = (event: KeyboardEvent): void => {
+      held.delete(event.key.toLowerCase());
+    };
+    const drop = (): void => held.clear();
+    let raf = 0;
+    let last = performance.now();
+    const glide = (now: number): void => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const on = (...options: string[]): number =>
+        options.some((name) => held.has(name)) ? 1 : 0;
+      const right = on('d', 'arrowright') - on('a', 'arrowleft');
+      const forward = on('w', 'arrowup') - on('s', 'arrowdown');
+      if (right || forward) viewRef.current?.pan(right, forward, dt);
+      const turn = on('q') - on('e');
+      if (turn) viewRef.current?.turn(turn * dt * 1.5, 0);
+      raf = requestAnimationFrame(glide);
+    };
+    raf = requestAnimationFrame(glide);
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    window.addEventListener('blur', drop);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', down);
+      window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', drop);
+    };
+  }, []);
+
+  const summary = { A: sideSummary(state, 'A'), B: sideSummary(state, 'B') };
+  const has = (type: UnitType): boolean =>
+    chosen.some((unit) => unit.type === type);
+  const formations = [
+    ...new Set(chosen.flatMap((unit) => formationsFor(unit.type))),
+  ];
+  const foeIsTarget = focus && focus.state === 'ACTIVE' && focus.side !== side;
+
+  const sideHead = (which: SideId) => (
+    <div className={`bt-side bt-side-${which}`}>
+      <strong>
+        <i style={{ background: colors[which] }} />
+        {names[which]}
+      </strong>
+      <span>
+        {thousands(summary[which].activeMen)} men, {summary[which].cannons} guns
+        {summary[which].routedMen > 0
+          ? `, ${thousands(summary[which].routedMen)} fleeing`
+          : ''}
+      </span>
+    </div>
+  );
 
   return (
     <div
-      className="siege-overlay"
+      className={`bt ${cinema ? 'bt-cinema' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-label="Field battle"
     >
-      <div className="siege-modal battle-modal">
-        <header className="battle-header">
+      <canvas ref={canvasRef} className="bt-canvas" />
+      <canvas
+        ref={overlayRef}
+        className={`bt-canvas bt-overlay ${foeIsTarget || !side ? '' : 'bt-command'}`}
+        aria-label="Battlefield. Drag to select, right-click to give orders."
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerLeave={() => {
+          if (view) view.ui.hoverId = null;
+        }}
+        onContextMenu={(event) => event.preventDefault()}
+        onWheel={(event) => view?.zoom(Math.exp(event.deltaY * 0.0011))}
+      />
+
+      <header className="bt-top">
+        {sideHead('A')}
+        <div className="bt-balance">
           <div>
-            <span className="panel-kicker">
-              FIELD BATTLE / {launch.year} AD
-            </span>
-            <h2>
-              {sideNames.A} <em>against</em> {sideNames.B}
-            </h2>
+            <i
+              style={{
+                flexGrow: Math.max(1, summary.A.activeMen),
+                background: colors.A,
+              }}
+            />
+            <i
+              style={{
+                flexGrow: Math.max(1, summary.B.activeMen),
+                background: colors.B,
+              }}
+            />
           </div>
-          <div className="battle-clock">{formatClock(state.time)}</div>
-        </header>
-        <div className="battle-huds">
-          {sideHud('A')}
-          {sideHud('B')}
+          <span>
+            {launch.year} AD <b>{formatClock(state.time)}</b>
+          </span>
         </div>
+        {sideHead('B')}
+      </header>
 
-        <div className="battle-stage">
-          <canvas
-            ref={canvasRef}
-            className="battle-canvas"
-            width={FIELD_WIDTH}
-            height={FIELD_HEIGHT}
-            aria-label="Battlefield seen from above"
-            onClick={onClick}
-            onContextMenu={onContext}
-            onMouseMove={onMove}
-            onMouseLeave={() => setHoverId(null)}
-          />
-          {paused && !result && state.time === 0 ? (
-            <div className="battle-intro">
-              <strong>The armies are deployed</strong>
-              <span>
-                Click your blocks to select them, right-click the ground to move
-                or an enemy to attack. Cannons win battles; keep cavalry away
-                from them.
-              </span>
-              <button
-                className="button-primary"
-                onClick={() => setPaused(false)}
-              >
-                Begin the battle
-              </button>
-            </div>
-          ) : null}
-          {result && settled ? (
-            <div className="battle-result">
-              <h3>{winnerName}</h3>
-              <p>{REASONS[result.reason]}</p>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Empire</th>
-                    <th>Marched</th>
-                    <th>Dead</th>
-                    <th>Fled</th>
-                    <th>Cannons lost</th>
-                    <th>King</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {forceOutcomes(state).map((outcome) => (
-                    <tr key={`${outcome.side}${outcome.forceIndex}`}>
-                      <td>{outcome.name}</td>
-                      <td>{thousands(outcome.startMen)}</td>
-                      <td>{thousands(outcome.deadMen)}</td>
-                      <td>{thousands(outcome.fledMen)}</td>
-                      <td>
-                        {outcome.lostCannons} / {outcome.startCannons}
-                      </td>
-                      <td>{outcome.kingFate.toLowerCase()}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <div className="siege-actions">
-                <button className="button-secondary" onClick={onDiscard}>
-                  {discardLabel}
-                </button>
-                <button
-                  className="button-primary"
-                  onClick={() => onRecord(state)}
-                >
-                  {recordLabel}
-                </button>
-              </div>
-            </div>
-          ) : null}
-        </div>
-
-        <div className="battle-controls">
-          <div className="battle-row">
+      <div className="bt-tools">
+        <button onClick={() => setPaused(!paused)} title="Space">
+          {paused ? 'Resume' : 'Pause'}
+        </button>
+        <div className="bt-speeds" role="group" aria-label="Speed">
+          {SPEEDS.map((value) => (
             <button
-              className="button-secondary"
-              onClick={() => setPaused(!paused)}
+              key={value}
+              aria-pressed={speed === value}
+              onClick={() => setSpeed(value)}
             >
-              {paused ? 'Resume (Space)' : 'Pause (Space)'}
+              {value === 0.5 ? '½' : value}×
             </button>
-            {[1, 2, 4].map((value) => (
-              <button
-                key={value}
-                className={
-                  speed === value ? 'button-primary' : 'button-secondary'
-                }
-                onClick={() => setSpeed(value)}
-              >
-                {value}×
-              </button>
-            ))}
-            <label className="battle-command">
-              <span>You command</span>
-              <select
-                value={command}
-                onChange={(event) =>
-                  setCommand(event.currentTarget.value as Command)
-                }
-              >
-                <option value="A">The attackers</option>
-                <option value="B">The defenders</option>
-                <option value="BOTH">Both armies</option>
-                <option value="NONE">Neither (watch)</option>
-              </select>
-            </label>
-          </div>
+          ))}
+        </div>
+        <button
+          aria-pressed={cinema}
+          onClick={() => setCinema(!cinema)}
+          title="C"
+        >
+          Cinema
+        </button>
+        <button aria-pressed={inset} onClick={() => setInset(!inset)}>
+          Close-ups
+        </button>
+        <button aria-pressed={plates} onClick={() => setPlates(!plates)}>
+          Labels
+        </button>
+        <select
+          aria-label="You command"
+          value={command}
+          onChange={(event) => {
+            setCommand(event.currentTarget.value as Command);
+            setSelected(new Set());
+          }}
+        >
+          <option value="A">Command the attackers</option>
+          <option value="B">Command the defenders</option>
+          <option value="BOTH">Command both</option>
+          <option value="NONE">Only watch</option>
+        </select>
+        <button aria-expanded={helpOpen} onClick={() => setHelpOpen(!helpOpen)}>
+          Controls
+        </button>
+      </div>
 
-          {controlledSide ? (
-            <div className="battle-row">
-              <strong className="battle-orders-title">
-                {controlledSide === 'A' ? 'Attackers' : 'Defenders'}
-              </strong>
-              {commanded.A && commanded.B ? (
-                <button
-                  className="button-secondary"
-                  onClick={() =>
-                    setActiveSide(controlledSide === 'A' ? 'B' : 'A')
-                  }
-                >
-                  Switch side
-                </button>
-              ) : null}
-              {(['ADVANCE', 'HOLD', 'RETREAT'] as Stance[]).map((stance) => (
-                <button
-                  key={stance}
-                  className={
-                    state.stance[controlledSide] === stance
-                      ? 'button-primary'
-                      : 'button-secondary'
-                  }
-                  onClick={() => setStance(state, controlledSide, stance)}
-                >
-                  {stance === 'ADVANCE'
-                    ? 'Advance'
-                    : stance === 'HOLD'
-                      ? 'Hold the line'
-                      : 'Fall back'}
-                </button>
-              ))}
-              <span className="battle-sep" />
-              {(['INFANTRY', 'CAVALRY', 'ARCHERS', 'CANNON'] as UnitType[]).map(
-                (type) => (
+      {helpOpen ? (
+        <dl className="bt-help">
+          <dt>Drag</dt>
+          <dd>Select blocks (Shift adds, double-click takes all of a kind)</dd>
+          <dt>Right-click</dt>
+          <dd>Move there, or attack an enemy</dd>
+          <dt>Right-drag</dt>
+          <dd>Draw a battle line; the blocks form up along it</dd>
+          <dt>W A S D</dt>
+          <dd>Move the camera; Q and E turn it, the wheel zooms</dd>
+          <dt>Middle-drag</dt>
+          <dd>Turn and tilt the camera</dd>
+          <dt>1 to 5</dt>
+          <dd>Infantry, archers, cavalry, cannons, king</dd>
+          <dt>H, F, G</dt>
+          <dd>Hold, attack, guard the king</dd>
+          <dt>Space, + and -</dt>
+          <dd>Pause (you can still give orders), change speed</dd>
+        </dl>
+      ) : null}
+
+      <ul className="bt-log" aria-live="polite">
+        {state.log.slice(-4).map((entry, index) => (
+          <li key={`${entry.time}-${index}`}>
+            <b>{formatClock(entry.time)}</b> {entry.text}
+          </li>
+        ))}
+      </ul>
+
+      {inset && !cinema && view?.subScene ? (
+        <button
+          ref={insetRef}
+          className="bt-inset"
+          title="Move the camera there"
+          onClick={() => view.jumpToSubScene()}
+        >
+          <span>{view.subScene.title}</span>
+        </button>
+      ) : null}
+      {cinema && view?.subScene ? (
+        <p className="bt-caption">{view.subScene.title}</p>
+      ) : null}
+
+      <footer className="bt-bottom">
+        <canvas
+          ref={minimapRef}
+          className="bt-minimap"
+          width={240}
+          height={135}
+          aria-label="Map of the field. Click to move the camera."
+          onPointerDown={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            view?.lookAt({
+              x: ((event.clientX - rect.left) / rect.width) * FIELD_WIDTH,
+              y: ((event.clientY - rect.top) / rect.height) * FIELD_HEIGHT,
+            });
+          }}
+        />
+        {side ? (
+          <>
+            <div className="bt-cards" role="group" aria-label="Your troops">
+              {CARD_TYPES.map(({ type, label }, index) => {
+                const troops = mine.filter((unit) => unit.type === type);
+                const all = state.units.filter(
+                  (unit) => unit.side === side && unit.type === type,
+                );
+                if (all.length === 0) return null;
+                const now = troops.reduce((sum, unit) => sum + unit.count, 0);
+                const start = all.reduce((sum, unit) => sum + unit.maxCount, 0);
+                const on =
+                  troops.length > 0 &&
+                  troops.every((unit) => selected.has(unit.id));
+                return (
                   <button
                     key={type}
-                    className="button-secondary"
-                    onClick={() => selectType(controlledSide, type)}
+                    className="bt-card"
+                    aria-pressed={on}
+                    disabled={troops.length === 0}
+                    title={`Select all ${label.toLowerCase()} (${index + 1})`}
+                    onClick={(event) =>
+                      selectWhere((unit) => unit.type === type, event.shiftKey)
+                    }
+                    onDoubleClick={() => {
+                      const first = troops[0];
+                      if (first) view?.lookAt(first, 45);
+                    }}
                   >
-                    Select {TYPE_LABELS[type].toLowerCase()}
+                    <TroopIcon kind={type} />
+                    <strong>{label}</strong>
+                    <em>
+                      {type === 'CANNON'
+                        ? `${Math.round(now)} guns`
+                        : type === 'KING'
+                          ? troops.length > 0
+                            ? 'in the field'
+                            : 'lost'
+                          : thousands(now)}
+                    </em>
+                    <Bar
+                      label="Strength"
+                      value={(now / Math.max(1, start)) * 100}
+                      tone="strength"
+                    />
+                    <Bar
+                      label="Morale"
+                      value={average(troops, (u) => u.morale)}
+                      tone="morale"
+                    />
+                    <Bar
+                      label="Energy"
+                      value={average(troops, (u) => u.energy)}
+                      tone="energy"
+                    />
                   </button>
-                ),
+                );
+              })}
+            </div>
+
+            <div className="bt-orders">
+              {chosen.length === 0 ? (
+                <>
+                  <p>
+                    <b>Whole army</b> Orders for everyone without their own.
+                  </p>
+                  <div>
+                    {STANCES.map(({ stance, label, hint }) => (
+                      <button
+                        key={stance}
+                        title={hint}
+                        aria-pressed={state.stance[side] === stance}
+                        onClick={() => setStance(state, side, stance)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                    {commanded.A && commanded.B ? (
+                      <button
+                        onClick={() => {
+                          setActiveSide(side === 'A' ? 'B' : 'A');
+                          setSelected(new Set());
+                        }}
+                      >
+                        Switch side
+                      </button>
+                    ) : null}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p>
+                    <b>
+                      {chosen.length} {chosen.length === 1 ? 'block' : 'blocks'}
+                    </b>{' '}
+                    Right-click to move or attack; right-drag to draw a line.
+                  </p>
+                  <div>
+                    <button
+                      title="F"
+                      onClick={() => orderUnits(state, ids, { kind: 'ATTACK' })}
+                    >
+                      Attack
+                    </button>
+                    <button
+                      title="H: stand, and recover energy"
+                      onClick={() => orderUnits(state, ids, { kind: 'HOLD' })}
+                    >
+                      Hold and rest
+                    </button>
+                    <button
+                      title="Follow the orders of the whole army again"
+                      onClick={() => orderUnits(state, ids, { kind: 'NONE' })}
+                    >
+                      Rejoin army
+                    </button>
+                    {has('CAVALRY') ? (
+                      <>
+                        <button
+                          title="Sweep round one end of the field and strike from behind"
+                          onClick={() =>
+                            orderUnits(state, ids, {
+                              kind: 'FLANK',
+                              edge: 'TOP',
+                            })
+                          }
+                        >
+                          Flank {side === 'A' ? 'left' : 'right'}
+                        </button>
+                        <button
+                          title="Sweep round the other end of the field"
+                          onClick={() =>
+                            orderUnits(state, ids, {
+                              kind: 'FLANK',
+                              edge: 'BOTTOM',
+                            })
+                          }
+                        >
+                          Flank {side === 'A' ? 'right' : 'left'}
+                        </button>
+                      </>
+                    ) : null}
+                    {has('CANNON') ? (
+                      <button
+                        disabled={!foeIsTarget}
+                        title="Click an enemy block first"
+                        onClick={() =>
+                          focus &&
+                          orderType(state, side, 'CANNON', {
+                            kind: 'ATTACK',
+                            targetId: focus.id,
+                          })
+                        }
+                      >
+                        All guns on target
+                      </button>
+                    ) : null}
+                    {has('KING') ? (
+                      <button
+                        title="Pull the king back to safety"
+                        onClick={() =>
+                          orderUnits(
+                            state,
+                            chosen
+                              .filter((unit) => unit.type === 'KING')
+                              .map((unit) => unit.id),
+                            {
+                              kind: 'MOVE',
+                              x: side === 'A' ? 25 : FIELD_WIDTH - 25,
+                              y: FIELD_HEIGHT / 2,
+                            },
+                          )
+                        }
+                      >
+                        King to the rear
+                      </button>
+                    ) : null}
+                    {kingOf && chosen.some((unit) => unit.type !== 'KING') ? (
+                      <>
+                        <button title="G" onClick={() => guard('GUARD')}>
+                          Guard the king
+                        </button>
+                        <button
+                          title="Ride with the king wherever he attacks"
+                          onClick={() => guard('ESCORT')}
+                        >
+                          Escort him
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
+                  {formations.length > 1 ? (
+                    <div
+                      className="bt-formations"
+                      role="group"
+                      aria-label="Formation"
+                    >
+                      {formations.map((formation) => (
+                        <button
+                          key={formation}
+                          title={FORMATIONS[formation].hint}
+                          aria-pressed={chosen
+                            .filter(
+                              (unit) => formationsFor(unit.type).length > 1,
+                            )
+                            .every((unit) => unit.formation === formation)}
+                          onClick={() => setFormation(state, ids, formation)}
+                        >
+                          {FORMATIONS[formation].label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </>
               )}
             </div>
-          ) : null}
+          </>
+        ) : (
+          <p className="bt-watching">
+            You are watching. Drag to turn the camera, use the wheel to zoom.
+          </p>
+        )}
+        <div className="bt-leave">
+          <details>
+            <summary>Overrule fate</summary>
+            <button
+              disabled={!!result}
+              onClick={() => declareVictory(state, 'A')}
+            >
+              Attackers win
+            </button>
+            <button
+              disabled={!!result}
+              onClick={() => declareVictory(state, 'B')}
+            >
+              Defenders win
+            </button>
+          </details>
+          <button onClick={onDiscard}>Leave battle</button>
+        </div>
+      </footer>
 
-          {controlledSide ? (
-            <div className="battle-row">
-              <span className="muted-copy">
-                {selectedUnits.length > 0
-                  ? `${selectedUnits.length} block${selectedUnits.length === 1 ? '' : 's'} selected`
-                  : 'No blocks selected'}
-              </span>
-              <button
-                className="button-secondary"
-                disabled={selectedUnits.length === 0}
-                onClick={() => orderUnits(state, selectedIds, { kind: 'HOLD' })}
-              >
-                Hold position
-              </button>
-              <button
-                className="button-secondary"
-                disabled={selectedUnits.length === 0}
-                onClick={() => orderUnits(state, selectedIds, { kind: 'NONE' })}
-              >
-                Follow the army
-              </button>
-              <span className="battle-sep" />
-              <button
-                className="button-secondary"
-                onClick={() =>
-                  orderType(state, controlledSide, 'CAVALRY', {
-                    kind: 'ATTACK',
-                  })
-                }
-              >
-                Cavalry charge
-              </button>
-              <button
-                className="button-secondary"
-                onClick={() =>
-                  orderType(state, controlledSide, 'CAVALRY', {
-                    kind: 'FLANK',
-                    edge: 'TOP',
-                  })
-                }
-              >
-                Flank north
-              </button>
-              <button
-                className="button-secondary"
-                onClick={() =>
-                  orderType(state, controlledSide, 'CAVALRY', {
-                    kind: 'FLANK',
-                    edge: 'BOTTOM',
-                  })
-                }
-              >
-                Flank south
-              </button>
-              <span className="battle-sep" />
-              <button
-                className="button-secondary"
-                onClick={() =>
-                  orderType(state, controlledSide, 'CANNON', { kind: 'NONE' })
-                }
-              >
-                Guns fire at will
-              </button>
-              <button
-                className="button-secondary"
-                disabled={
-                  !focusUnit ||
-                  focusUnit.side === controlledSide ||
-                  focusUnit.state !== 'ACTIVE'
-                }
-                onClick={() =>
-                  focusUnit &&
-                  orderType(state, controlledSide, 'CANNON', {
-                    kind: 'ATTACK',
-                    targetId: focusUnit.id,
-                  })
-                }
-              >
-                Guns focus on target
-              </button>
-            </div>
-          ) : null}
-
-          {controlledSide && kingsOf(controlledSide).length > 0 ? (
-            <div className="battle-row">
-              <strong className="battle-orders-title">THE KING</strong>
-              <button
-                className="button-secondary"
-                onClick={() => selectType(controlledSide, 'KING')}
-              >
-                Select the king
-              </button>
-              <button
-                className="button-secondary"
-                disabled={
-                  selectedUnits.length === 0 || !kingFor(controlledSide)
-                }
-                onClick={() => {
-                  const king = kingFor(controlledSide);
-                  if (king) {
-                    orderUnits(
-                      state,
-                      selectedIds.filter((id) => id !== king.id),
-                      { kind: 'GUARD', targetId: king.id },
-                    );
-                  }
-                }}
-                title="Selected blocks stay beside the king and defend him."
-              >
-                Guard the king
-              </button>
-              <button
-                className="button-secondary"
-                disabled={
-                  selectedUnits.length === 0 || !kingFor(controlledSide)
-                }
-                onClick={() => {
-                  const king = kingFor(controlledSide);
-                  if (king) {
-                    orderUnits(
-                      state,
-                      selectedIds.filter((id) => id !== king.id),
-                      { kind: 'ESCORT', targetId: king.id },
-                    );
-                  }
-                }}
-                title="Selected blocks ride with the king wherever he attacks."
-              >
-                Escort the king into battle
-              </button>
-              <span className="battle-sep" />
-              <button
-                className="button-secondary"
-                onClick={() =>
-                  orderUnits(
-                    state,
-                    kingsOf(controlledSide).map((king) => king.id),
-                    { kind: 'ATTACK' },
-                  )
-                }
-              >
-                The king leads the attack
-              </button>
-              <button
-                className="button-secondary"
-                onClick={() =>
-                  orderUnits(
-                    state,
-                    kingsOf(controlledSide).map((king) => king.id),
-                    { kind: 'HOLD' },
-                  )
-                }
-              >
-                The king holds back
-              </button>
-              <button
-                className="button-secondary"
-                onClick={() =>
-                  orderUnits(
-                    state,
-                    kingsOf(controlledSide).map((king) => king.id),
-                    {
-                      kind: 'MOVE',
-                      x: controlledSide === 'A' ? 25 : FIELD_WIDTH - 25,
-                      y: FIELD_HEIGHT / 2,
-                    },
-                  )
-                }
-              >
-                The king withdraws
-              </button>
-            </div>
-          ) : null}
-
-          <div className="battle-row battle-foot">
-            <ul className="battle-log" aria-live="polite">
-              {state.log.slice(-4).map((entry, index) => (
-                <li key={`${entry.time}-${index}`}>
-                  <b>{formatClock(entry.time)}</b> {entry.text}
-                </li>
+      {failed ? (
+        <div className="bt-panel">
+          <h2>The battle cannot be drawn</h2>
+          <p>
+            This browser could not start 3D graphics ({failed}). Go back and
+            choose “Resolve instantly”.
+          </p>
+          <button onClick={onDiscard}>Go back</button>
+        </div>
+      ) : null}
+      {paused && !result && state.time === 0 && !failed ? (
+        <div className="bt-panel bt-start">
+          <h2>
+            {names.A} <em>against</em> {names.B}
+          </h2>
+          <p>
+            Look around and place your troops before you begin: orders work
+            while the battle is paused.
+          </p>
+          <button className="bt-go" onClick={() => setPaused(false)}>
+            Begin the battle
+          </button>
+        </div>
+      ) : null}
+      {result && settled ? (
+        <div className="bt-panel">
+          <h2>
+            {result.winner === 'DRAW'
+              ? 'A bloody draw'
+              : `Victory for ${names[result.winner]}`}
+          </h2>
+          <p>{REASONS[result.reason]}</p>
+          <table>
+            <thead>
+              <tr>
+                <th>Empire</th>
+                <th>Fought</th>
+                <th>Dead</th>
+                <th>Fled</th>
+                <th>Guns lost</th>
+                <th>King</th>
+              </tr>
+            </thead>
+            <tbody>
+              {forceOutcomes(state).map((outcome) => (
+                <tr key={`${outcome.side}${outcome.forceIndex}`}>
+                  <td>{outcome.name}</td>
+                  <td>{thousands(outcome.startMen)}</td>
+                  <td>{thousands(outcome.deadMen)}</td>
+                  <td>{thousands(outcome.fledMen)}</td>
+                  <td>
+                    {outcome.lostCannons} / {outcome.startCannons}
+                  </td>
+                  <td>{outcome.kingFate.toLowerCase()}</td>
+                </tr>
               ))}
-            </ul>
-            <details className="battle-overrule">
-              <summary>Overrule fate</summary>
-              <button
-                className="button-secondary"
-                disabled={!!result}
-                onClick={() => declareVictory(state, 'A')}
-              >
-                Attackers win
-              </button>
-              <button
-                className="button-secondary"
-                disabled={!!result}
-                onClick={() => declareVictory(state, 'B')}
-              >
-                Defenders win
-              </button>
-            </details>
-            <button className="button-secondary" onClick={onDiscard}>
-              Abandon the battle
+            </tbody>
+          </table>
+          <div>
+            <button onClick={onDiscard}>{discardLabel}</button>
+            <button className="bt-go" onClick={() => onRecord(state)}>
+              {recordLabel}
             </button>
           </div>
         </div>
-      </div>
+      ) : null}
     </div>
+  );
+}
+
+function Bar({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: number;
+  tone: 'strength' | 'morale' | 'energy';
+}) {
+  return (
+    <span
+      className={`bt-bar bt-bar-${tone}`}
+      title={`${label} ${Math.round(value)}`}
+    >
+      <i style={{ width: `${Math.min(100, value)}%` }} />
+    </span>
   );
 }

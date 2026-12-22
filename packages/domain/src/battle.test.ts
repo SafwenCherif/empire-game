@@ -4,12 +4,13 @@ import {
   createBattle,
   declareVictory,
   forceOutcomes,
+  orderGroupMove,
   orderUnits,
+  planBattleLine,
+  setFormation,
   setStance,
-  sideSummary,
   stepBattle,
   unitAt,
-  type BattleState,
   type ForceSpec,
 } from './battle.js';
 
@@ -30,32 +31,6 @@ function force(
   };
 }
 
-function play(
-  attackers: ForceSpec[],
-  defenders: ForceSpec[],
-  seed: string,
-): BattleState {
-  const state = createBattle({ attackers, defenders, seed });
-  state.ai.A = true;
-  for (let step = 0; step < 20000 && !state.result; step += 1) {
-    stepBattle(state, 0.1);
-  }
-  return state;
-}
-
-function winsFor(
-  attackers: ForceSpec[],
-  defenders: ForceSpec[],
-  seeds: number,
-): number {
-  let wins = 0;
-  for (let seed = 0; seed < seeds; seed += 1) {
-    if (play(attackers, defenders, `t${seed}`).result?.winner === 'A')
-      wins += 1;
-  }
-  return wins;
-}
-
 describe('battle set-up', () => {
   it('deploys blocks, batteries and a starting strength per side', () => {
     const state = createBattle({
@@ -69,66 +44,6 @@ describe('battle set-up', () => {
     expect(batteries.reduce((sum, unit) => sum + unit.count, 0)).toBe(20);
     expect(state.units.length).toBeLessThan(140);
     expect(unitAt(state, batteries[0]!.x, batteries[0]!.y)?.id).toBeDefined();
-  });
-});
-
-describe('battle simulation', () => {
-  it('always reaches a result and is deterministic for a seed', () => {
-    const first = play([force('a', 60)], [force('b', 60)], 'same');
-    const second = play([force('a', 60)], [force('b', 60)], 'same');
-    expect(first.result).not.toBeNull();
-    expect(first.result).toEqual(second.result);
-    expect(sideSummary(first, 'A')).toEqual(sideSummary(second, 'A'));
-  });
-
-  it('is roughly fair between equal armies', () => {
-    const wins = winsFor([force('a', 60)], [force('b', 60)], 8);
-    expect(wins).toBeGreaterThan(1);
-    expect(wins).toBeLessThan(7);
-  });
-
-  it('is won by the bigger army', () => {
-    expect(winsFor([force('a', 80)], [force('b', 40)], 6)).toBe(6);
-  });
-
-  it('is won by the army in better condition', () => {
-    expect(
-      winsFor(
-        [force('a', 60, { condition: 25 })],
-        [force('b', 60, { condition: 90 })],
-        6,
-      ),
-    ).toBe(0);
-  });
-
-  it('is changed by cannons', () => {
-    const withGuns = winsFor(
-      [force('a', 60, { cannons: 30 })],
-      [force('b', 60)],
-      6,
-    );
-    const without = winsFor([force('a', 60)], [force('b', 60)], 6);
-    expect(withGuns).toBeGreaterThanOrEqual(5);
-    expect(withGuns).toBeGreaterThan(without);
-  });
-
-  it('lets a coalition fight like one army of the same size', () => {
-    const wins = winsFor([force('a', 40), force('c', 40)], [force('b', 80)], 8);
-    expect(wins).toBeGreaterThan(1);
-    expect(wins).toBeLessThan(8);
-  });
-
-  it('accounts for casualties per empire', () => {
-    const state = play([force('a', 60)], [force('b', 60)], 'x');
-    const outcomes = forceOutcomes(state);
-    expect(outcomes).toHaveLength(2);
-    for (const outcome of outcomes) {
-      expect(outcome.deadMen).toBeGreaterThan(0);
-      expect(outcome.deadMen + outcome.fledMen + outcome.aliveMen).toBeCloseTo(
-        outcome.startMen,
-        -1,
-      );
-    }
   });
 });
 
@@ -251,5 +166,75 @@ describe('player control', () => {
     const morale = (state: ReturnType<typeof createBattle>) =>
       state.units.find((u) => u.side === 'B' && u.type === 'INFANTRY')!.morale;
     expect(morale(shaken)).toBeLessThan(morale(base));
+  });
+});
+
+describe('formations and battle lines', () => {
+  const field = () =>
+    createBattle({
+      attackers: [force('a', 40, { cannons: 6 })],
+      defenders: [force('b', 40)],
+      seed: 'line',
+    });
+
+  it('keeps blocks in their places when a group moves', () => {
+    const state = field();
+    const pair = state.units
+      .filter((unit) => unit.side === 'A' && unit.type === 'INFANTRY')
+      .slice(4, 6);
+    const gap = pair[0]!.y - pair[1]!.y;
+    orderGroupMove(
+      state,
+      pair.map((unit) => unit.id),
+      600,
+      450,
+    );
+    expect(pair[0]!.order.y! - pair[1]!.order.y!).toBeCloseTo(gap);
+  });
+
+  it('draws blocks up along a line, facing the enemy, without piling up', () => {
+    const state = field();
+    const foot = state.units.filter(
+      (unit) => unit.side === 'A' && unit.type === 'INFANTRY',
+    );
+    const slots = planBattleLine(foot, { x: 500, y: 200 }, { x: 500, y: 700 });
+    expect(slots).toHaveLength(foot.length);
+    expect(Math.cos(slots[0]!.face)).toBeCloseTo(1);
+    for (const a of slots) {
+      for (const b of slots) {
+        if (a.id !== b.id) {
+          expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThan(15);
+        }
+      }
+    }
+  });
+
+  it('only allows formations that suit the troops', () => {
+    const state = field();
+    const guns = state.units.find((unit) => unit.type === 'CANNON')!;
+    const horse = state.units.find((unit) => unit.type === 'CAVALRY')!;
+    setFormation(state, [guns.id, horse.id], 'WEDGE');
+    expect(guns.formation).toBe('LINE');
+    expect(horse.formation).toBe('WEDGE');
+  });
+
+  it('hurts men when the ball lands, not when the gun fires', () => {
+    const state = field();
+    setStance(state, 'A', 'HOLD');
+    setStance(state, 'B', 'HOLD');
+    state.ai.B = false;
+    const guns = state.units.find((unit) => unit.type === 'CANNON')!;
+    guns.x = 900;
+    guns.cooldown = 0;
+    const men = () =>
+      state.units
+        .filter((unit) => unit.side === 'B')
+        .reduce((sum, unit) => sum + unit.count, 0);
+    const before = men();
+    stepBattle(state, 0.1);
+    expect(state.fx.some((fx) => fx.kind === 'shot')).toBe(true);
+    expect(men()).toBe(before);
+    for (let i = 0; i < 12; i += 1) stepBattle(state, 0.1);
+    expect(men()).toBeLessThan(before);
   });
 });

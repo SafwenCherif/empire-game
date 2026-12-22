@@ -77,6 +77,8 @@ export interface SiegeForce {
   condition: number;
   /** Weeks of rations the army carries. */
   supply: number;
+  /** 0-100, from the army's stats; when missing, `condition` stands in. */
+  morale?: number;
 }
 
 export interface SiegeSetup {
@@ -334,6 +336,13 @@ export function createSiege(setup: SiegeSetup): SiegeState {
         0,
       ) / men
     : 50;
+  const spirit = men
+    ? setup.forces.reduce(
+        (sum, force) =>
+          sum + (force.morale ?? force.condition) * force.soldiers * 1000,
+        0,
+      ) / men
+    : 50;
   const lead = setup.forces[0];
   const garrison = GARRISON_MEN[castle.tier];
   // Castles differ: a hill fort with a deep well outlasts a dry rock.
@@ -364,7 +373,7 @@ export function createSiege(setup: SiegeSetup): SiegeState {
     attackerStartMen: men,
     cannons,
     ammo: 100,
-    attackerMorale: clamp(40 + 0.5 * condition, 20, 95),
+    attackerMorale: clamp(38 + 0.55 * spirit, 20, 97),
     attackerCondition: condition,
     supply: lead?.supply ?? 12,
     forces: [...setup.forces],

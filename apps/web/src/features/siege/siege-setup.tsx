@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   CASTLE_TIER_CONTROL_RADIUS_KM,
-  MAX_SIEGE_SOLDIERS,
   alliesOf,
   assessMobilization,
   estimateSiegeOdds,
@@ -12,7 +11,16 @@ import {
   type EmpireEconomyState,
   type Position,
 } from '@empire/domain';
+import {
+  ArmyPlanner,
+  suggestedPlan,
+  toMobilization,
+  type ArmyPlan,
+} from '../war/army-planner.js';
 import type { ReinforcementOption, SiegeLaunch } from './siege-types.js';
+
+/** Twelve weeks of food: enough to starve out most castles. */
+const SIEGE_FIELD_DAYS = 84;
 
 export interface SiegePreset {
   castleId: string;
@@ -55,15 +63,14 @@ export function SiegeSetupPanel({
   onInstantCapture,
 }: SiegeSetupProps) {
   const [attackerId, setAttackerId] = useState(preset?.attackerId ?? '');
-  const [soldiers, setSoldiers] = useState(preset?.soldiers ?? 30);
-  const [cannons, setCannons] = useState(preset?.cannons ?? 8);
+  const [edited, setEdited] = useState<{
+    empireId: string;
+    plan: ArmyPlan;
+  } | null>(null);
 
   useEffect(() => {
     setAttackerId(preset?.attackerId ?? '');
-    if (preset) {
-      setSoldiers(preset.soldiers);
-      setCannons(preset.cannons);
-    }
+    setEdited(null);
   }, [castle.id, preset]);
 
   const candidates = empires.filter((empire) => empire.id !== holderId);
@@ -76,16 +83,24 @@ export function SiegeSetupPanel({
   };
 
   const attackerDistance = attacker ? distanceFor(attacker.id) : 0;
-  const plan = useMemo(() => {
+  const armyPlan = useMemo((): ArmyPlan | null => {
     if (!attacker || !economy) return null;
-    const mobilization = {
-      soldiers,
-      cannons: Math.min(cannons, Math.floor(economy.cannons)),
-      distanceKm: attackerDistance,
+    if (edited?.empireId === attacker.id) return edited.plan;
+    const suggested = suggestedPlan(economy, attackerDistance, 'BALANCED', {
+      fieldDays: SIEGE_FIELD_DAYS,
+    });
+    return preset && preset.attackerId === attacker.id
+      ? { ...suggested, soldiers: preset.soldiers, cannons: preset.cannons }
+      : suggested;
+  }, [attacker, attackerDistance, economy, edited, preset]);
+  const plan = useMemo(() => {
+    if (!economy || !armyPlan) return null;
+    const mobilization = toMobilization(armyPlan, attackerDistance);
+    return {
+      mobilization,
+      assessment: assessMobilization(economy, mobilization),
     };
-    const assessment = assessMobilization(economy, mobilization);
-    return { mobilization, assessment };
-  }, [attacker, attackerDistance, economy, soldiers, cannons]);
+  }, [armyPlan, attackerDistance, economy]);
 
   const setup = useMemo(() => {
     if (!attacker || !plan) return null;
@@ -98,14 +113,15 @@ export function SiegeSetupPanel({
           empireId: attacker.id,
           name: attacker.name,
           color: attacker.color,
-          soldiers,
-          cannons: plan.mobilization.cannons,
+          soldiers: plan.assessment.arriving,
+          cannons: plan.assessment.cannons,
           condition: plan.assessment.condition,
+          morale: plan.assessment.stats.morale,
           supply: supplyWeeks(plan.assessment),
         },
       ],
     };
-  }, [attacker, castle, plan, soldiers, year]);
+  }, [attacker, castle, plan, year]);
 
   const odds = useMemo(
     () => (setup ? estimateSiegeOdds(setup, 80) : null),
@@ -172,62 +188,19 @@ export function SiegeSetupPanel({
         ))}
       </select>
 
-      {attacker && economy && plan ? (
+      {attacker && economy && armyPlan && plan ? (
         <>
-          <label className="war-slider">
-            <span>
-              Soldiers: <b>{soldiers}k</b> (levy{' '}
-              {Math.round(plan.assessment.levyShare * 100)}% of manpower)
-            </span>
-            <input
-              type="range"
-              min={1}
-              max={MAX_SIEGE_SOLDIERS}
-              value={soldiers}
-              disabled={busy}
-              onChange={(event) =>
-                setSoldiers(Number(event.currentTarget.value))
-              }
-            />
-          </label>
-          <label className="war-slider">
-            <span>
-              Cannons: <b>{plan.mobilization.cannons}</b> /{' '}
-              {Math.floor(economy.cannons)} in the arsenal
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={Math.max(0, Math.floor(economy.cannons))}
-              value={plan.mobilization.cannons}
-              disabled={busy || economy.cannons < 1}
-              onChange={(event) =>
-                setCannons(Number(event.currentTarget.value))
-              }
-            />
-          </label>
-          <div className="war-condition">
-            <span>Army condition</span>
-            <div
-              className={`siege-bar war-bar-${plan.assessment.condition >= 70 ? 'good' : plan.assessment.condition >= 45 ? 'fair' : 'poor'}`}
-            >
-              <i style={{ width: `${plan.assessment.condition}%` }} />
-            </div>
-            <b>{plan.assessment.condition}%</b>
-          </div>
-          <p className="muted-copy">
-            {Math.round(distanceFor(attacker.id))} km from home. Costs{' '}
-            {plan.assessment.goldCost} gold and {plan.assessment.foodNeed}{' '}
-            rations; carries about {supplyWeeks(plan.assessment)} weeks of
-            supplies.
-          </p>
-          <ul className="war-warnings">
-            {plan.assessment.warnings.map((warning) => (
-              <li key={warning.text} className={`war-warning-${warning.level}`}>
-                {warning.text}
-              </li>
-            ))}
-          </ul>
+          <ArmyPlanner
+            mode="SIEGE"
+            economy={economy}
+            distanceKm={attackerDistance}
+            plan={armyPlan}
+            assessment={plan.assessment}
+            disabled={busy}
+            onChange={(next) =>
+              setEdited({ empireId: attacker.id, plan: next })
+            }
+          />
         </>
       ) : null}
 
