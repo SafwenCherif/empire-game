@@ -60,13 +60,13 @@ export function daylightAt(time: number, weather = 'CLEAR'): Daylight {
     weather === 'STORM'
       ? 0.72
       : weather === 'RAIN'
-        ? 0.55
+        ? 1.5
         : weather === 'SNOW'
           ? 0.45
           : 0;
   const grey = new THREE.Color(
     weather === 'SNOW' ? 0x9aa5b2 : 0x565f6b,
-  ).multiplyScalar(1 - night * 0.8);
+  ).multiplyScalar(1 - night * 0.62);
   top.lerp(grey, gloom);
   middle.lerp(grey, gloom);
   horizon.lerp(grey, gloom * 0.85);
@@ -76,7 +76,10 @@ export function daylightAt(time: number, weather = 'CLEAR'): Daylight {
     new THREE.Color(0xff9a4a),
     low,
   );
-  if (night > 0.6) sunColor.set(0x9db6ff);
+  // The sun fades out before the moon takes over, so the light never jumps.
+  const moonlit = night > 0.6;
+  const strength = moonlit ? (night - 0.6) / 0.4 : 1 - night / 0.6;
+  if (moonlit) sunColor.set(0x9db6ff);
   return {
     top,
     middle,
@@ -85,13 +88,14 @@ export function daylightAt(time: number, weather = 'CLEAR'): Daylight {
     moon,
     sunColor,
     sunPower:
-      (night > 0.6
-        ? 0.55
+      (moonlit
+        ? 1.5
         : 0.5 + 2.9 * THREE.MathUtils.clamp(height * 1.8 + 0.2, 0, 1)) *
+      strength *
       (1 - gloom * 0.72),
     ambientSky: middle.clone().lerp(new THREE.Color(0xffffff), 0.35),
     ambientGround: new THREE.Color(0x5a5236).multiplyScalar(1 - night * 0.7),
-    ambientPower: 1.5 - night * 0.85,
+    ambientPower: 1.5 + night * 0.7,
     night,
     clouds: 0.42 + gloom * 0.6,
     haze: 1 + gloom * 1.4,

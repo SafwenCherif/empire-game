@@ -722,7 +722,7 @@ function ship(): THREE.BufferGeometry {
     { z: 0, w: 5, top: 3.8, keel: -1.8 },
     { z: 7, w: 4.5, top: 4, keel: -1.6 },
     { z: 12, w: 2.9, top: 5, keel: -0.8 },
-    { z: 16.5, w: 0.25, top: 6.2, keel: 1.2 },
+    { z: 16.5, w: 0.02, top: 6.2, keel: 1.2 },
   ];
   const ring = (rib: (typeof ribs)[number]): [number, number, number][] => [
     [-rib.w, rib.top, rib.z],
@@ -735,6 +735,8 @@ function ship(): THREE.BufferGeometry {
   ];
   const side: number[] = [];
   const deck: number[] = [];
+  /** The gilded band under the rail. */
+  const trim: number[] = [];
   const quad = (
     out: number[],
     a: number[],
@@ -749,6 +751,21 @@ function ship(): THREE.BufferGeometry {
     const b = ring(ribs[i + 1]!);
     for (let j = 0; j < 6; j += 1)
       quad(side, a[j]!, a[j + 1]!, b[j + 1]!, b[j]!);
+    for (const [edge, wale] of [
+      [0, 1],
+      [6, 5],
+    ] as const) {
+      const band = (
+        rib: [number, number, number][],
+        share: number,
+      ): number[] => {
+        const [top, below] = [rib[edge]!, rib[wale]!];
+        const mix = (axis: 0 | 1): number =>
+          top[axis] + (below[axis] - top[axis]) * share;
+        return [mix(0) + Math.sign(edge - 3) * 0.06, mix(1), top[2]];
+      };
+      quad(trim, band(a, 0.1), band(a, 0.26), band(b, 0.26), band(b, 0.1));
+    }
     const low = (p: [number, number, number]): number[] => [
       p[0],
       p[1] - 0.9,
@@ -886,9 +903,9 @@ function ship(): THREE.BufferGeometry {
     0.5,
   );
   return assemble([
-    { geometry: mesh(side), color: 0x6b4526 },
+    { geometry: mesh(side), color: 0x8a5a32 },
     { geometry: mesh(deck), color: 0xa98755 },
-    { geometry: box(9.6, 0.45, 17, 0, 2.75, 0), color: 0xd8b45a },
+    { geometry: mesh(trim), color: 0xd8b45a },
     { geometry: box(6.9, 2.2, 3.8, 0, 6.7, -12.6), color: 0x7a5230 },
     { geometry: box(6.1, 0.9, 0.2, 0, 6.6, -14.95), color: 0xf2cf7a },
     {
@@ -929,12 +946,16 @@ function rowingBoat(): THREE.BufferGeometry {
   ]);
 }
 
+/** Leans against a wall: tip it with `fall`. */
+export const LADDER_HEIGHT = 12;
+
 function ladder(): THREE.BufferGeometry {
+  const h = LADDER_HEIGHT;
   return assemble([
-    { geometry: box(0.12, 1, 0.12, -0.42, 0.5, 0), color: 0x8a6a40 },
-    { geometry: box(0.12, 1, 0.12, 0.42, 0.5, 0), color: 0x8a6a40 },
-    ...Array.from({ length: 14 }, (_, index): Part => ({
-      geometry: box(0.84, 0.012, 0.09, 0, (index + 0.5) / 14, 0),
+    { geometry: box(0.12, h, 0.12, -0.42, h / 2, 0), color: 0x8a6a40 },
+    { geometry: box(0.12, h, 0.12, 0.42, h / 2, 0), color: 0x8a6a40 },
+    ...Array.from({ length: 22 }, (_, index): Part => ({
+      geometry: box(0.84, 0.09, 0.09, 0, ((index + 0.5) * h) / 22, 0),
       color: 0x9c7a4c,
     })),
   ]);

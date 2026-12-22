@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent,
+} from 'react';
 import {
   applyFieldBattle,
   assaultChance,
@@ -24,20 +31,10 @@ import {
 } from '@empire/domain';
 import BattleScene from '../war/battle-scene.js';
 import type { BattleLaunch } from '../war/war-room.js';
-import {
-  Camp,
-  CastleArt,
-  Landscape,
-  Sky,
-  SiegeDefs,
-  TurnFx,
-  VIEW_H,
-  VIEW_W,
-  WeatherFx,
-  skyAt,
-} from './siege-art.js';
 import { TIER_LABELS } from './siege-labels.js';
 import type { ReinforcementCall, SiegeLaunch } from './siege-types.js';
+import { SiegeView, type SiegeCamera } from './siege-view.js';
+import './siege.css';
 
 interface SiegeSceneProps {
   launch: SiegeLaunch;
@@ -107,19 +104,56 @@ const reducedMotion = (): boolean =>
   typeof window !== 'undefined' &&
   window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
 
-/** A full day and night passes in this many seconds of real time. */
-const DAY_SECONDS = 34;
-/** Each siege week also moves the clock on. */
+/** Each siege week moves sun and moon on by this share of a day. */
 const WEEK_CLOCK = 0.32;
 
-const DEFENDER_LABELS: Record<DefenderAction, string> = {
-  FIGHT: 'Hold the walls',
-  REPAIR: 'Repair the wall',
-  SORTIE: 'Sally out',
-  CALL_RELIEF: 'Call for relief',
-  OPEN_BATTLE: 'Challenge them to open battle',
-  WHITE_FLAG: 'Raise the white flag',
+/** How long the weekly sequences take, as a multiple of their full length. */
+const PACES = [
+  { label: 'Full scenes', value: 1 },
+  { label: 'Short scenes', value: 0.5 },
+  { label: 'No scenes', value: 0 },
+] as const;
+
+const CAMERAS: { id: SiegeCamera; label: string }[] = [
+  { id: 'FIELD', label: 'Whole field' },
+  { id: 'GUNS', label: 'Guns' },
+  { id: 'WALL', label: 'Wall' },
+  { id: 'TOWN', label: 'Town' },
+  { id: 'CAMP', label: 'Camp' },
+];
+
+interface OrderText {
+  label: string;
+  hint: string;
+}
+
+const DEFENDER_ORDERS: Record<DefenderAction, OrderText> = {
+  FIGHT: { label: 'Hold the walls', hint: 'Every man at his post' },
+  REPAIR: { label: 'Repair the wall', hint: 'Masons fill the breach' },
+  SORTIE: { label: 'Sally out', hint: 'Raid the guns, at a price' },
+  CALL_RELIEF: { label: 'Call for relief', hint: 'A rider slips out' },
+  OPEN_BATTLE: { label: 'Offer open battle', hint: 'Decide it in the field' },
+  WHITE_FLAG: { label: 'Raise the white flag', hint: 'Save the people inside' },
 };
+
+const ATTACKER_ORDERS: { action: AttackerAction; text: OrderText }[] = [
+  {
+    action: 'BOMBARD',
+    text: { label: 'Bombard', hint: 'Break the wall, burn powder' },
+  },
+  {
+    action: 'BLOCKADE',
+    text: { label: 'Tighten the siege', hint: 'Food and water run out faster' },
+  },
+  {
+    action: 'STORM',
+    text: { label: 'Storm the walls', hint: 'Win it now, or bleed' },
+  },
+  {
+    action: 'HOLD',
+    text: { label: 'Hold and prepare', hint: 'Rest men, make powder' },
+  },
+];
 
 const WEATHER_LABELS: Record<string, string> = {
   CLEAR: 'Clear',
@@ -172,16 +206,16 @@ function Meter({
   value: number;
   max?: number;
   text: string;
-  tone: 'wall' | 'morale' | 'ammo' | 'food' | 'water' | 'health';
+  tone: 'stone' | 'spirit' | 'powder' | 'food' | 'water' | 'health';
 }) {
   const percent = Math.max(0, Math.min(100, (value / max) * 100));
   return (
-    <div className="sg2-meter">
+    <div className={`sg-meter${percent < 25 ? ' sg-low' : ''}`}>
       <span>{label}</span>
-      <div className={`siege-bar sg2-bar-${tone}`}>
+      <b>{text}</b>
+      <div className={`sg-bar sg-${tone}`}>
         <i style={{ width: `${percent}%` }} />
       </div>
-      <b>{text}</b>
     </div>
   );
 }
@@ -192,8 +226,6 @@ export default function SiegeScene({
   onAbandon,
 }: SiegeSceneProps) {
   const quick = useMemo(reducedMotion, []);
-  const impactMs = quick ? 200 : 1500;
-  const turnMs = quick ? 400 : 3000;
 
   const stateRef = useRef<SiegeState | null>(null);
   if (!stateRef.current) stateRef.current = createSiege(launch.setup);
@@ -201,7 +233,6 @@ export default function SiegeScene({
 
   const [view, setView] = useState<View>(() => snapshot(state));
   const [report, setReport] = useState<SiegeRoundReport | null>(null);
-  const [turnKey, setTurnKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [command, setCommand] = useState<Command>('A');
   const [defChoice, setDefChoice] = useState<DefenderAction>('FIGHT');
@@ -219,23 +250,20 @@ export default function SiegeScene({
   const [callError, setCallError] = useState<string | null>(null);
   const [fieldBattle, setFieldBattle] = useState<BattleLaunch | null>(null);
   const [, setLogTick] = useState(0);
-  const timers = useRef<number[]>([]);
-
-  // The sun and moon follow a clock that runs on its own and jumps ahead each week.
-  const [clock, setClock] = useState(() => {
-    const first = (state.startSeason * 0.07 + 0.23) % 1;
-    return first;
-  });
-  useEffect(() => {
-    const interval = window.setInterval(() => {
-      setClock((value) => (value + 0.1 / DAY_SECONDS) % 1);
-    }, 100);
-    return () => window.clearInterval(interval);
-  }, []);
+  const [pace, setPace] = useState<number>(quick ? 0 : 1);
+  const [camera, setCamera] = useState<SiegeCamera>('FIELD');
+  const [follow, setFollow] = useState(!quick);
+  const [closeUps, setCloseUps] = useState(true);
+  const [labels, setLabels] = useState({ main: '', inset: '' });
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const viewRef = useRef<SiegeView | null>(null);
+  const footerRef = useRef<HTMLElement>(null);
+  /** The weekly sequence on screen, so it can be cut short. */
+  const running = useRef<{ timers: number[]; finish: () => void } | null>(null);
 
   useEffect(
     () => () => {
-      for (const timer of timers.current) window.clearTimeout(timer);
+      running.current?.timers.forEach((timer) => window.clearTimeout(timer));
     },
     [],
   );
@@ -251,7 +279,6 @@ export default function SiegeScene({
   const attackerName = launch.attacker.name;
   const defenderName = launch.holder.name ?? 'the garrison';
   const defenderColor = launch.holder.color ?? '#8a8672';
-  const sky = skyAt(clock, view.weather);
   const season = seasonAt(state, view.round);
 
   const buildFieldBattle = (): BattleLaunch => {
@@ -327,25 +354,39 @@ export default function SiegeScene({
     defenderAction: DefenderAction,
   ): void => {
     if (busy || state.outcome) return;
+    const before = Math.max(1, state.attackerMen);
     const result = playRound(state, attackerAction, defenderAction);
     setReport(result);
-    setTurnKey((value) => value + 1);
     setBusy(true);
     setReinforceOpen(false);
-    setClock((value) => (value + WEEK_CLOCK) % 1);
-    timers.current.push(
-      window.setTimeout(() => setView(snapshot(state)), impactMs),
-      window.setTimeout(() => {
-        setBusy(false);
-        setDefChoice('FIGHT');
-        if (result.fieldBattle) {
-          setFieldBattle(buildFieldBattle());
-        } else if (!state.outcome) {
-          setAiDefender(chooseDefenderAction(state));
-        }
-        setLogTick((value) => value + 1);
-      }, turnMs),
-    );
+    const scene = viewRef.current;
+    scene?.skipTime(WEEK_CLOCK);
+    const seconds =
+      scene && pace > 0
+        ? scene.play(result, state.wall, result.attackerLosses / before, pace)
+        : 0.25;
+    const settle = (): void => setView(snapshot(state));
+    const finish = (): void => {
+      running.current?.timers.forEach((timer) => window.clearTimeout(timer));
+      running.current = null;
+      viewRef.current?.endTurn();
+      settle();
+      setBusy(false);
+      setDefChoice('FIGHT');
+      if (result.fieldBattle) {
+        setFieldBattle(buildFieldBattle());
+      } else if (!state.outcome) {
+        setAiDefender(chooseDefenderAction(state));
+      }
+      setLogTick((value) => value + 1);
+    };
+    running.current = {
+      finish,
+      timers: [
+        window.setTimeout(settle, seconds * 550),
+        window.setTimeout(finish, seconds * 1000),
+      ],
+    };
   };
 
   const playAttacker = (action: AttackerAction): void =>
@@ -369,10 +410,10 @@ export default function SiegeScene({
     if (!auto || busy || view.outcome || fieldBattle) return;
     const timer = window.setTimeout(
       () => playAiWeekRef.current(),
-      quick ? 100 : 700,
+      pace === 0 ? 900 : 500,
     );
     return () => window.clearTimeout(timer);
-  }, [auto, busy, view.outcome, fieldBattle, quick]);
+  }, [auto, busy, view.outcome, fieldBattle, pace]);
 
   useEffect(() => {
     if (view.outcome) setAuto(false);
@@ -500,473 +541,487 @@ export default function SiegeScene({
     view.outcome === 'PEACE';
   const chance = Math.round(assaultChance(state) * 100);
   const outcomes = view.outcome ? siegeForceOutcomes(state) : [];
-  const scheduleNight = sky.night;
+
+  // The 3D view -----------------------------------------------------------
+  const inField = fieldBattle !== null;
+  const { tier } = launch.castle;
+  const attackerColor = launch.attacker.color;
+  const startSeason = state.startSeason;
+  useEffect(() => {
+    // The battle has a stage of its own; two at once would be a waste.
+    if (inField || !canvasRef.current) return;
+    let scene: SiegeView;
+    try {
+      scene = new SiegeView(canvasRef.current, {
+        tier,
+        attackerColor,
+        defenderColor,
+        startTime: (startSeason * 0.07 + 0.3) % 1,
+      });
+    } catch {
+      // Without 3D graphics the siege still plays, on its numbers alone.
+      return;
+    }
+    viewRef.current = scene;
+    const watch = window.setInterval(() => {
+      scene.setFooter(footerRef.current?.offsetHeight ?? 0);
+      setLabels((old) =>
+        old.main === scene.label && old.inset === scene.insetLabel
+          ? old
+          : { main: scene.label, inset: scene.insetLabel },
+      );
+    }, 120);
+    return () => {
+      window.clearInterval(watch);
+      viewRef.current = null;
+      scene.dispose();
+    };
+  }, [inField, tier, attackerColor, defenderColor, startSeason]);
+
+  useEffect(() => {
+    viewRef.current?.set({
+      wall: view.wall,
+      garrison: view.garrisonMen / Math.max(1, state.garrisonStartMen),
+      army: Math.min(
+        1.4,
+        view.attackerMen / Math.max(1, state.attackerStartMen),
+      ),
+      citizens: view.citizens / Math.max(1, state.citizensStart),
+      cannons: view.cannons,
+      weather: view.weather,
+      whiteFlag: flagShowsWhite,
+      captured: captured && !busy,
+    });
+  }, [view, flagShowsWhite, captured, busy, state, inField]);
+
+  useEffect(() => {
+    const scene = viewRef.current;
+    if (!scene) return;
+    scene.follow = follow;
+    scene.closeUps = closeUps;
+  }, [follow, closeUps, inField]);
+
+  const lookAt = useCallback((next: SiegeCamera): void => {
+    setCamera(next);
+    viewRef.current?.look(next);
+  }, []);
+  const drag = (event: PointerEvent<HTMLCanvasElement>): void => {
+    if (event.buttons === 0) return;
+    viewRef.current?.turnBy(event.movementX, event.movementY);
+  };
+
+  // While a scene plays, the orders step aside for the picture.
+  const filming = busy && pace > 0 && follow;
+
+  const order = (
+    key: string,
+    text: OrderText,
+    onClick: () => void,
+    options: { disabled?: boolean; chosen?: boolean } = {},
+  ) => (
+    <button
+      key={key}
+      className="sg-order"
+      disabled={busy || done || options.disabled}
+      aria-pressed={options.chosen}
+      onClick={onClick}
+    >
+      <strong>{text.label}</strong>
+      <span>{text.hint}</span>
+    </button>
+  );
 
   return (
     <div
-      className="siege-overlay"
+      className="sg"
       role="dialog"
       aria-modal="true"
       aria-label={`Siege of ${launch.castle.name}`}
     >
-      <div className="siege-modal sg2-modal">
-        <header className="siege-header">
-          <div>
-            <span className="panel-kicker">
-              SIEGE / {TIER_LABELS[launch.castle.tier].toUpperCase()} / WEEK{' '}
-              {view.round + (view.outcome ? 0 : 1)} /{' '}
-              {SEASON_LABELS[season].toUpperCase()} /{' '}
-              {(WEATHER_LABELS[view.weather] ?? view.weather).toUpperCase()}
-            </span>
-            <h2>{launch.castle.name}</h2>
-          </div>
-          <div className="siege-vs">
-            <span style={{ color: launch.attacker.color }}>{attackerName}</span>
-            <em>besieges</em>
-            <span style={{ color: defenderColor }}>{defenderName}</span>
-          </div>
-        </header>
+      {inField ? null : (
+        <canvas
+          ref={canvasRef}
+          className="sg-canvas"
+          onPointerDown={(event) =>
+            event.currentTarget.setPointerCapture(event.pointerId)
+          }
+          onPointerMove={drag}
+          onWheel={(event) => viewRef.current?.zoomBy(event.deltaY)}
+        />
+      )}
 
-        <div className="sg2-stage">
-          <svg
-            viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-            className="sg2-svg"
-            role="img"
-            aria-label="Animated siege scene"
-            style={{
-              ['--sg2-stone' as string]:
-                scheduleNight > 0.6 ? '#6c6a70' : '#9a9482',
-            }}
+      <header className="sg-top">
+        <div>
+          <h2>{launch.castle.name}</h2>
+          <p>
+            {TIER_LABELS[tier].replace(/^./, (first) => first.toUpperCase())},
+            week {view.round + (view.outcome ? 0 : 1)}. {SEASON_LABELS[season]},{' '}
+            {(WEATHER_LABELS[view.weather] ?? view.weather).toLowerCase()}.
+          </p>
+        </div>
+        <div className="sg-tools" role="group" aria-label="Camera">
+          {CAMERAS.map((entry) => (
+            <button
+              key={entry.id}
+              aria-pressed={camera === entry.id}
+              onClick={() => lookAt(entry.id)}
+            >
+              {entry.label}
+            </button>
+          ))}
+          <button
+            aria-pressed={follow}
+            onClick={() => setFollow(!follow)}
+            title="Cut to the action each week. When off, it plays in the corner while you keep your own view."
           >
-            <SiegeDefs />
-            <Sky palette={sky} weather={view.weather} />
-            <Landscape night={sky.night} />
-            <CastleArt
-              castle={launch.castle}
-              wall={view.wall}
-              garrison={view.garrisonMen}
-              flagColor={defenderColor}
-              whiteFlag={flagShowsWhite}
-              capturedColor={captured && !busy ? launch.attacker.color : null}
-              night={sky.night}
-              shakeKey={turnKey}
-              shaking={
-                busy &&
-                (report?.attackerAction === 'BOMBARD' ||
-                  report?.attackerAction === 'STORM')
+            Follow action
+          </button>
+          <button
+            aria-pressed={closeUps}
+            onClick={() => setCloseUps(!closeUps)}
+          >
+            Close-ups
+          </button>
+          <select
+            aria-label="Length of the weekly scenes"
+            value={pace}
+            onChange={(event) => setPace(Number(event.currentTarget.value))}
+          >
+            {PACES.map((entry) => (
+              <option key={entry.value} value={entry.value}>
+                {entry.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </header>
+
+      {labels.main ? (
+        <p className="sg-shot" key={labels.main}>
+          {labels.main}
+        </p>
+      ) : null}
+      {labels.inset ? (
+        <div className="sg-inset">
+          <span>{labels.inset}</span>
+        </div>
+      ) : null}
+
+      <section className="sg-side sg-inside" aria-label="Inside the castle">
+        <h3>
+          <i style={{ background: defenderColor }} />
+          {defenderName}
+        </h3>
+        <Meter
+          label="Wall"
+          value={view.wall}
+          text={`${view.wall}%`}
+          tone="stone"
+        />
+        <Meter
+          label={`Garrison, ${(view.garrisonMen / 1000).toFixed(1)}k men`}
+          value={view.garrisonMorale}
+          text={`morale ${view.garrisonMorale}`}
+          tone="spirit"
+        />
+        <Meter
+          label={`Health, ${(view.citizens / 1000).toFixed(1)}k townsfolk`}
+          value={view.garrisonHealth}
+          text={`${view.garrisonHealth}%`}
+          tone="health"
+        />
+        <Meter
+          label="Food"
+          value={Math.max(0, view.garrisonFood)}
+          max={24}
+          text={`${Math.max(0, Math.round(view.garrisonFood))} weeks`}
+          tone="food"
+        />
+        <Meter
+          label="Water"
+          value={Math.max(0, view.garrisonWater)}
+          max={Math.max(1, view.waterCapacity)}
+          text={`${Math.max(0, Math.round(view.garrisonWater))} weeks`}
+          tone="water"
+        />
+        {view.relief !== null ? (
+          <p>A relief army arrives in week {view.relief}.</p>
+        ) : null}
+      </section>
+
+      <section className="sg-side sg-outside" aria-label="The besiegers">
+        <h3>
+          <i style={{ background: attackerColor }} />
+          {attackerName}
+        </h3>
+        <Meter
+          label={`Army, ${(view.attackerMen / 1000).toFixed(1)}k men`}
+          value={view.attackerMorale}
+          text={`morale ${view.attackerMorale}`}
+          tone="spirit"
+        />
+        <Meter
+          label="Health"
+          value={view.attackerCondition}
+          text={`${view.attackerCondition}%`}
+          tone="health"
+        />
+        <Meter
+          label={`Powder, ${view.cannons} guns`}
+          value={view.ammo}
+          text={`${view.ammo}%`}
+          tone="powder"
+        />
+        <Meter
+          label="Supplies"
+          value={Math.max(0, view.supply)}
+          max={24}
+          text={`${Math.max(0, Math.round(view.supply))} weeks`}
+          tone="food"
+        />
+        {view.pending.map((entry, index) => (
+          <p key={index}>
+            {entry.name}: {Math.round(entry.soldiers)}k men and {entry.cannons}{' '}
+            guns arrive in week {entry.arrivesRound}.
+          </p>
+        ))}
+      </section>
+
+      {done && view.outcome ? (
+        <section className="sg-outcome">
+          <h2>{OUTCOME_TEXT[view.outcome].title}</h2>
+          <p>
+            {OUTCOME_TEXT[view.outcome].line(
+              attackerName,
+              launch.castle.name,
+              state.decidedInField,
+            )}
+            {state.scripted ? ' (by decree)' : ''}
+          </p>
+          <table>
+            <tbody>
+              {outcomes.map((entry) => (
+                <tr key={entry.empireId + entry.startMen}>
+                  <th scope="row">{entry.name}</th>
+                  <td>{(entry.deadMen / 1000).toFixed(1)}k dead</td>
+                  <td>{entry.cannonsLost} guns lost</td>
+                </tr>
+              ))}
+              <tr>
+                <th scope="row">{defenderName}</th>
+                <td>{(state.garrisonDead / 1000).toFixed(1)}k dead</td>
+                <td>{(state.citizensDead / 1000).toFixed(1)}k townsfolk</td>
+              </tr>
+            </tbody>
+          </table>
+          <div>
+            <button onClick={onAbandon}>Leave without recording</button>
+            <button className="sg-main" onClick={() => onFinish(state, calls)}>
+              {view.outcome === 'HELD'
+                ? 'Record the failed siege'
+                : view.outcome === 'PEACE'
+                  ? 'Record the peace'
+                  : 'Record the conquest'}
+            </button>
+          </div>
+        </section>
+      ) : null}
+
+      {reinforceOpen && option && callPlan ? (
+        <section className="sg-call" aria-label="Call reinforcements">
+          <h3>Call an army to the siege</h3>
+          <label className="sg-field">
+            <span>Which empire sends it</span>
+            <select
+              value={callEmpire}
+              onChange={(event) => setCallEmpire(event.currentTarget.value)}
+            >
+              {launch.reinforcementOptions.map((entry) => (
+                <option key={entry.empireId} value={entry.empireId}>
+                  {entry.name} ({Math.round(entry.distanceKm)} km away)
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="sg-field">
+            <span>
+              Soldiers: <b>{callSoldiers}k</b> (levy{' '}
+              {Math.round(callPlan.assessment.levyShare * 100)}% of manpower)
+            </span>
+            <input
+              type="range"
+              min={1}
+              max={200}
+              value={callSoldiers}
+              onChange={(event) =>
+                setCallSoldiers(Number(event.currentTarget.value))
               }
             />
-            <Camp
-              men={view.attackerMen}
-              cannons={view.cannons}
-              ammo={view.ammo}
-              color={launch.attacker.color}
-              fireKey={turnKey}
-              firing={busy && report?.attackerAction === 'BOMBARD'}
-              night={sky.night}
+          </label>
+          <label className="sg-field">
+            <span>
+              Cannons: <b>{callPlan.mobilization.cannons}</b> /{' '}
+              {Math.floor(callPlan.economy.cannons)}
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={Math.max(0, Math.floor(callPlan.economy.cannons))}
+              value={callPlan.mobilization.cannons}
+              disabled={callPlan.economy.cannons < 1}
+              onChange={(event) =>
+                setCallCannons(Number(event.currentTarget.value))
+              }
             />
-            <TurnFx
-              report={busy ? report : null}
-              turnKey={turnKey}
-              cannons={view.cannons}
-              attackerColor={launch.attacker.color}
-              defenderColor={defenderColor}
-              captured={captured && !busy}
-            />
-            {sky.night > 0.3 ? (
-              <rect
-                width={VIEW_W}
-                height={VIEW_H}
-                fill="#050a1c"
-                opacity={sky.night * 0.3}
-                pointerEvents="none"
-              />
-            ) : null}
-            <WeatherFx weather={view.weather} />
-          </svg>
-
-          {done && view.outcome ? (
-            <div
-              className={`siege-banner siege-banner-${view.outcome.toLowerCase()}`}
-            >
-              <strong>{OUTCOME_TEXT[view.outcome].title}</strong>
-              <span>
-                {OUTCOME_TEXT[view.outcome].line(
-                  attackerName,
-                  launch.castle.name,
-                  state.decidedInField,
-                )}
-                {state.scripted ? ' (by decree)' : ''}
-              </span>
-              <table className="sg2-casualties">
-                <tbody>
-                  {outcomes.map((entry) => (
-                    <tr key={entry.empireId + entry.startMen}>
-                      <td>{entry.name}</td>
-                      <td>{(entry.deadMen / 1000).toFixed(1)}k lost</td>
-                      <td>{entry.cannonsLost} guns lost</td>
-                    </tr>
-                  ))}
-                  <tr>
-                    <td>{defenderName}</td>
-                    <td>{(state.garrisonDead / 1000).toFixed(1)}k lost</td>
-                    <td>{(state.citizensDead / 1000).toFixed(1)}k townsfolk</td>
-                  </tr>
-                </tbody>
-              </table>
-              <div className="siege-actions">
-                <button className="button-secondary" onClick={onAbandon}>
-                  Leave without recording
-                </button>
-                <button
-                  className="button-primary"
-                  onClick={() => onFinish(state, calls)}
-                >
-                  {view.outcome === 'HELD'
-                    ? 'Record the failed siege'
-                    : view.outcome === 'PEACE'
-                      ? 'Record the peace'
-                      : 'Record the conquest'}
-                </button>
-              </div>
-            </div>
-          ) : null}
-        </div>
-
-        <div className="sg2-hud">
-          <Meter
-            label="WALL"
-            value={view.wall}
-            text={`${view.wall}%`}
-            tone="wall"
-          />
-          <Meter
-            label="GARRISON"
-            value={view.garrisonMorale}
-            text={`${(view.garrisonMen / 1000).toFixed(1)}k · morale ${view.garrisonMorale}`}
-            tone="morale"
-          />
-          <Meter
-            label="HEALTH IN"
-            value={view.garrisonHealth}
-            text={`${view.garrisonHealth}% · ${(view.citizens / 1000).toFixed(1)}k townsfolk`}
-            tone="health"
-          />
-          <Meter
-            label="FOOD IN"
-            value={Math.max(0, view.garrisonFood)}
-            max={24}
-            text={`${Math.max(0, Math.round(view.garrisonFood))} wk`}
-            tone="food"
-          />
-          <Meter
-            label="WATER IN"
-            value={Math.max(0, view.garrisonWater)}
-            max={Math.max(1, view.waterCapacity)}
-            text={`${Math.max(0, Math.round(view.garrisonWater))} wk`}
-            tone="water"
-          />
-          <Meter
-            label="YOUR ARMY"
-            value={view.attackerMorale}
-            text={`${(view.attackerMen / 1000).toFixed(1)}k · ${view.cannons} guns`}
-            tone="morale"
-          />
-          <Meter
-            label="ARMY HEALTH"
-            value={view.attackerCondition}
-            text={`${view.attackerCondition}%`}
-            tone="health"
-          />
-          <Meter
-            label="POWDER"
-            value={view.ammo}
-            text={`${view.ammo}%`}
-            tone="ammo"
-          />
-          <Meter
-            label="SUPPLIES"
-            value={Math.max(0, view.supply)}
-            max={24}
-            text={`${Math.max(0, Math.round(view.supply))} wk`}
-            tone="food"
-          />
-        </div>
-
-        {view.pending.length > 0 || view.relief !== null ? (
-          <ul className="sg2-incoming">
-            {view.pending.map((entry, index) => (
-              <li key={index}>
-                {entry.name}: {Math.round(entry.soldiers)}k men, {entry.cannons}{' '}
-                guns arrive in week {entry.arrivesRound}
+          </label>
+          <p className="sg-note">
+            Arrives in week{' '}
+            {state.round + reinforcementDelay(option.distanceKm)} · costs{' '}
+            {callPlan.assessment.goldCost} gold and{' '}
+            {callPlan.assessment.foodNeed} rations · army condition{' '}
+            <b>{callPlan.assessment.condition}%</b>
+          </p>
+          <ul className="war-warnings">
+            {callPlan.assessment.warnings.map((warning) => (
+              <li key={warning.text} className={`war-warning-${warning.level}`}>
+                {warning.text}
               </li>
             ))}
-            {view.relief !== null ? (
-              <li>A relief army marches to the castle (week {view.relief}).</li>
-            ) : null}
           </ul>
+          {callError ? (
+            <p className="sg-note sg-warn" role="alert">
+              {callError}
+            </p>
+          ) : null}
+          <div className="sg-call-foot">
+            <button onClick={() => setReinforceOpen(false)}>Never mind</button>
+            <button
+              className="sg-main"
+              disabled={busy || done}
+              onClick={sendCall}
+            >
+              Send the call
+            </button>
+          </div>
+        </section>
+      ) : null}
+
+      <footer className="sg-bottom" ref={footerRef}>
+        <div className="sg-story">
+          <p aria-live="polite">{narration}</p>
+          {busy && pace > 0 ? (
+            <button onClick={() => running.current?.finish()}>
+              Skip this week
+            </button>
+          ) : null}
+        </div>
+
+        {attackerHuman && !done && !filming ? (
+          <div className="sg-orders" role="group" aria-label="Besiegers">
+            {whiteFlagUp
+              ? order(
+                  'peace',
+                  {
+                    label: 'Accept surrender',
+                    hint: 'Peace: every life is spared',
+                  },
+                  () => act('ACCEPT_PEACE', 'WHITE_FLAG'),
+                  { chosen: true },
+                )
+              : null}
+            {battleOffered
+              ? order(
+                  'battle',
+                  {
+                    label: 'Accept the battle',
+                    hint: 'You command it in the field',
+                  },
+                  () => act('ACCEPT_BATTLE', 'OPEN_BATTLE'),
+                  { chosen: true },
+                )
+              : null}
+            {ATTACKER_ORDERS.map(({ action, text }) =>
+              order(
+                action,
+                action === 'STORM'
+                  ? { ...text, hint: `${chance}% chance to take it now` }
+                  : text,
+                () => playAttacker(action),
+                { disabled: action === 'BOMBARD' && view.cannons === 0 },
+              ),
+            )}
+            {order(
+              'call',
+              { label: 'Call reinforcements', hint: 'Bring a new army here' },
+              () => setReinforceOpen(!reinforceOpen),
+              { disabled: launch.reinforcementOptions.length === 0 },
+            )}
+            {order(
+              'withdraw',
+              { label: 'Withdraw', hint: 'Lift the siege and go home' },
+              () => playAttacker('WITHDRAW'),
+            )}
+          </div>
         ) : null}
 
-        <p className="siege-narration" aria-live="polite">
-          {narration}
-        </p>
-
-        <div className="sg2-controls">
-          <div className="battle-row">
-            <label className="battle-command">
-              <span>You command</span>
-              <select
-                value={command}
-                onChange={(event) =>
-                  setCommand(event.currentTarget.value as Command)
-                }
-              >
-                <option value="A">The besiegers</option>
-                <option value="B">The garrison</option>
-                <option value="BOTH">Both sides</option>
-                <option value="NONE">Neither (watch)</option>
-              </select>
-            </label>
-            <button
-              className={auto ? 'button-primary' : 'button-secondary'}
-              disabled={!!view.outcome}
-              onClick={() => setAuto(!auto)}
-              title="Let the besieging staff play the weeks on its own; press again to pause and take command."
-            >
-              {auto ? 'Pause (take command)' : 'Let the siege run'}
-            </button>
-            {!attackerHuman && !defenderHuman ? (
-              <button
-                className="button-secondary"
-                disabled={busy || !!view.outcome}
-                onClick={playAiWeek}
-              >
-                Play the week
-              </button>
-            ) : null}
-            <span className="muted-copy sg2-chance">
-              Storm odds right now: {chance}%
-            </span>
+        {defenderHuman && !done && !filming ? (
+          <div className="sg-orders" role="group" aria-label="Garrison">
+            {(Object.keys(DEFENDER_ORDERS) as DefenderAction[]).map((action) =>
+              order(
+                action,
+                DEFENDER_ORDERS[action],
+                () => playDefender(action),
+                { chosen: attackerHuman && defChoice === action },
+              ),
+            )}
           </div>
+        ) : null}
 
-          {attackerHuman ? (
-            <div className="battle-row">
-              <strong className="battle-orders-title">BESIEGERS</strong>
-              {whiteFlagUp ? (
-                <>
-                  <span className="sg2-flag-notice">
-                    The garrison offers terms!
-                  </span>
-                  <button
-                    className="button-primary"
-                    disabled={busy}
-                    onClick={() => act('ACCEPT_PEACE', 'WHITE_FLAG')}
-                  >
-                    Accept surrender (spare lives)
-                  </button>
-                  <span className="muted-copy">or refuse and press on:</span>
-                </>
-              ) : null}
-              {battleOffered ? (
-                <>
-                  <span className="sg2-flag-notice">
-                    The garrison challenges you to open battle!
-                  </span>
-                  <button
-                    className="button-primary"
-                    disabled={busy}
-                    onClick={() => act('ACCEPT_BATTLE', 'OPEN_BATTLE')}
-                  >
-                    Accept: fight in the open field
-                  </button>
-                  <span className="muted-copy">
-                    or refuse and keep the siege:
-                  </span>
-                </>
-              ) : null}
-              <button
-                className="button-secondary"
-                disabled={busy || done || view.cannons === 0}
-                onClick={() => playAttacker('BOMBARD')}
-              >
-                Bombard
-              </button>
-              <button
-                className="button-secondary"
-                disabled={busy || done}
-                onClick={() => playAttacker('BLOCKADE')}
-                title="Cut foragers, wells and aqueducts: the castle runs out of food and water twice as fast."
-              >
-                Tighten the siege
-              </button>
-              <button
-                className="button-secondary"
-                disabled={busy || done}
-                onClick={() => playAttacker('STORM')}
-              >
-                Storm the walls
-              </button>
-              <button
-                className="button-secondary"
-                disabled={busy || done}
-                onClick={() => playAttacker('HOLD')}
-              >
-                Hold &amp; prepare
-              </button>
-              <button
-                className="button-secondary"
-                disabled={
-                  busy || done || launch.reinforcementOptions.length === 0
-                }
-                onClick={() => setReinforceOpen(!reinforceOpen)}
-              >
-                Call reinforcements
-              </button>
-              <button
-                className="button-secondary"
-                disabled={busy || done}
-                onClick={() => playAttacker('WITHDRAW')}
-              >
-                Withdraw
-              </button>
-            </div>
+        <div className="sg-foot">
+          <label>
+            You command{' '}
+            <select
+              value={command}
+              onChange={(event) =>
+                setCommand(event.currentTarget.value as Command)
+              }
+            >
+              <option value="A">the besiegers</option>
+              <option value="B">the garrison</option>
+              <option value="BOTH">both sides</option>
+              <option value="NONE">neither (watch)</option>
+            </select>
+          </label>
+          <button
+            aria-pressed={auto}
+            disabled={!!view.outcome}
+            onClick={() => setAuto(!auto)}
+            title="The besieging staff plays the weeks on its own until you stop it."
+          >
+            {auto ? 'Stop and take command' : 'Let the siege run'}
+          </button>
+          {!attackerHuman && !defenderHuman ? (
+            <button disabled={busy || !!view.outcome} onClick={playAiWeek}>
+              Play one week
+            </button>
           ) : null}
-
-          {defenderHuman ? (
-            <div className="battle-row">
-              <strong className="battle-orders-title">GARRISON</strong>
-              {(
-                [
-                  'FIGHT',
-                  'REPAIR',
-                  'SORTIE',
-                  'CALL_RELIEF',
-                  'OPEN_BATTLE',
-                  'WHITE_FLAG',
-                ] as DefenderAction[]
-              ).map((action) => (
-                <button
-                  key={action}
-                  className={
-                    defChoice === action && attackerHuman
-                      ? 'button-primary'
-                      : 'button-secondary'
-                  }
-                  disabled={busy || done}
-                  onClick={() => playDefender(action)}
-                >
-                  {DEFENDER_LABELS[action]}
-                </button>
-              ))}
-              {attackerHuman ? (
-                <span className="muted-copy">
-                  Pick the garrison&rsquo;s move, then give the besiegers&rsquo;
-                  order.
-                </span>
-              ) : null}
-            </div>
+          {attackerHuman && defenderHuman ? (
+            <span>Pick the garrison’s move, then the besiegers’ order.</span>
           ) : null}
-
-          {reinforceOpen && option && callPlan ? (
-            <section className="sg2-reinforce" aria-label="Call reinforcements">
-              <h3>Call an army to the siege</h3>
-              <label className="war-field">
-                <span>Which empire sends it</span>
-                <select
-                  value={callEmpire}
-                  onChange={(event) => setCallEmpire(event.currentTarget.value)}
-                >
-                  {launch.reinforcementOptions.map((entry) => (
-                    <option key={entry.empireId} value={entry.empireId}>
-                      {entry.name} ({Math.round(entry.distanceKm)} km away)
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="war-slider">
-                <span>
-                  Soldiers: <b>{callSoldiers}k</b> (levy{' '}
-                  {Math.round(callPlan.assessment.levyShare * 100)}% of
-                  manpower)
-                </span>
-                <input
-                  type="range"
-                  min={1}
-                  max={200}
-                  value={callSoldiers}
-                  onChange={(event) =>
-                    setCallSoldiers(Number(event.currentTarget.value))
-                  }
-                />
-              </label>
-              <label className="war-slider">
-                <span>
-                  Cannons: <b>{callPlan.mobilization.cannons}</b> /{' '}
-                  {Math.floor(callPlan.economy.cannons)}
-                </span>
-                <input
-                  type="range"
-                  min={0}
-                  max={Math.max(0, Math.floor(callPlan.economy.cannons))}
-                  value={callPlan.mobilization.cannons}
-                  disabled={callPlan.economy.cannons < 1}
-                  onChange={(event) =>
-                    setCallCannons(Number(event.currentTarget.value))
-                  }
-                />
-              </label>
-              <p className="muted-copy">
-                Arrives in week{' '}
-                {state.round + reinforcementDelay(option.distanceKm)} · costs{' '}
-                {callPlan.assessment.goldCost} gold and{' '}
-                {callPlan.assessment.foodNeed} rations · army condition{' '}
-                <b>{callPlan.assessment.condition}%</b>
-              </p>
-              <ul className="war-warnings">
-                {callPlan.assessment.warnings.map((warning) => (
-                  <li
-                    key={warning.text}
-                    className={`war-warning-${warning.level}`}
-                  >
-                    {warning.text}
-                  </li>
-                ))}
-              </ul>
-              {callError ? (
-                <p className="muted-copy map-hint-error" role="alert">
-                  {callError}
-                </p>
-              ) : null}
-              <div className="siege-actions">
-                <button
-                  className="button-secondary"
-                  onClick={() => setReinforceOpen(false)}
-                >
-                  Never mind
-                </button>
-                <button
-                  className="button-primary"
-                  disabled={busy || done}
-                  onClick={sendCall}
-                >
-                  Send the call
-                </button>
-              </div>
-            </section>
-          ) : null}
-
-          <div className="battle-row battle-foot">
-            <ul className="battle-log" aria-live="polite">
-              {state.log.slice(-4).map((entry, index) => (
+          <details className="sg-log">
+            <summary>Chronicle</summary>
+            <ul>
+              {state.log.slice(-12).map((entry, index) => (
                 <li key={`${entry.round}-${index}`}>
-                  <b>W{entry.round}</b> {entry.text}
+                  Week {entry.round}: {entry.text}
                 </li>
               ))}
             </ul>
-            <details className="battle-overrule">
-              <summary>Overrule fate</summary>
+          </details>
+          <details className="sg-fate">
+            <summary>Overrule fate</summary>
+            <div>
               <button
-                className="button-secondary"
                 disabled={!!view.outcome || busy}
                 onClick={() => {
                   decreeSiege(state, 'FALL');
@@ -976,7 +1031,6 @@ export default function SiegeScene({
                 The castle falls
               </button>
               <button
-                className="button-secondary"
                 disabled={!!view.outcome || busy}
                 onClick={() => {
                   decreeSiege(state, 'HOLD');
@@ -985,13 +1039,11 @@ export default function SiegeScene({
               >
                 The castle holds
               </button>
-            </details>
-            <button className="button-secondary" onClick={onAbandon}>
-              Abandon the siege
-            </button>
-          </div>
+            </div>
+          </details>
+          <button onClick={onAbandon}>Abandon the siege</button>
         </div>
-      </div>
+      </footer>
 
       {fieldBattle ? (
         <BattleScene

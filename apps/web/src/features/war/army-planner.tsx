@@ -382,7 +382,7 @@ export function ArmyPlanner({
       <Slider
         label="Rest before the fight"
         value={plan.restDays}
-        display={`${plan.restDays} days`}
+        display={plan.restDays === 1 ? '1 day' : `${plan.restDays} days`}
         max={14}
         onChange={(restDays) => set({ restDays })}
       />

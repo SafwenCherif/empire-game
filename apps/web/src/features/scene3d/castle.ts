@@ -471,8 +471,8 @@ export class Castle {
 
   update(dt: number, night: number, flag: THREE.Color): void {
     this.windows.color.setRGB(
-      0.09 + night * 1.7,
-      0.07 + night * 0.95,
+      0.09 + night * 1.2,
+      0.07 + night * 0.72,
       0.05 + night * 0.32,
     );
     this.gateOpen +=

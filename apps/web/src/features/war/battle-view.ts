@@ -156,6 +156,12 @@ export class BattleView {
   };
   /** What the picture-in-picture is showing; the page draws its caption. */
   subScene: SubScene | null = null;
+
+  /** False once a slow computer has dropped the second camera. */
+  get canInset(): boolean {
+    return this.stage.quality > 0;
+  }
+
   insetEnabled = true;
   /** Lets the director drive the main camera as well. */
   cinema = false;

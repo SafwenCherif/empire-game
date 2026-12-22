@@ -323,3 +323,89 @@ strong.ap-poor {
 .forecast b {
   color: #e8ece7;
 }
+
+/* ---------- War room controls ---------- */
+.warroom-modal {
+  color-scheme: dark;
+  padding-bottom: 4px;
+}
+
+.warroom-modal .warroom-intro {
+  font-size: 13px;
+}
+
+.war-side select,
+.war-field select {
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: #18221f;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+}
+
+.war-card input[type='range'] {
+  accent-color: #8cc6ac;
+}
+
+.war-allies.war-king {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 0 18px;
+  padding: 6px 0;
+  border: 0;
+  cursor: pointer;
+}
+
+.war-king input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: #8cc6ac;
+}
+
+.war-card .war-allies.war-king {
+  margin: 0;
+}
+
+.warroom-columns + .war-allies.war-king,
+.forecast + .war-allies.war-king {
+  margin-top: 12px;
+}
+
+.siege-modal .siege-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 14px 18px;
+}
+
+.siege-modal .siege-actions button {
+  min-height: 38px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.siege-modal .siege-actions button:hover:not(:disabled) {
+  background: rgba(140, 198, 172, 0.12);
+}
+
+.siege-modal .siege-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.siege-modal .siege-actions .button-primary {
+  border-color: rgba(140, 198, 172, 0.6);
+  background: rgba(140, 198, 172, 0.2);
+  color: #dcf0e5;
+}

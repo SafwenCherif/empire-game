@@ -61,6 +61,8 @@ export interface MarchPlan {
   armies: MarchArmy[];
   defaultPlace: Position | null;
   naval: boolean;
+  /** The army to show marching out first, or null to go straight to the map. */
+  parade: ForceSpec | null;
   /** Rebuilds the armies for a chosen place (march distances change). */
   makeLaunch: (place: Position) => BattleLaunch;
 }
@@ -241,6 +243,7 @@ export function WarRoom({
       plan: {
         year,
         naval,
+        parade: parade ? (launchFor(null).setup.attackers[0] ?? null) : null,
         defaultPlace: expectedPlace,
         armies: participants.map((entry) => ({
           empireId: entry.empireId,

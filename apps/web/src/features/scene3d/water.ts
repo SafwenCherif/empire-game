@@ -71,10 +71,10 @@ export function makeSea(
         vec3 color = mix(deep, uSky, fresnel);
         vec3 half_ = normalize(uSun + view);
         color += uSunColor * pow(max(dot(n, half_), 0.0), 240.0) * 2.2;
-        float crest = smoothstep(0.62, 0.95, h + noise(vWorld.xz * 1.6) * 0.35);
-        float surf = smoothstep(uShore - 9.0, uShore, vWorld.x + sin(vWorld.z * 0.21 + uTime * 0.8) * 2.4)
+        float crest = smoothstep(0.86, 1.12, h + noise(vWorld.xz * 1.6) * 0.42);
+        float surf = smoothstep(uShore - 6.0, uShore + 1.0, vWorld.x + sin(vWorld.z * 0.21 + uTime * 0.8) * 2.4)
           * smoothstep(0.35, 0.62, noise(vWorld.xz * vec2(1.4, 0.7) + vec2(-uTime * 0.7, 0.0)));
-        color = mix(color, vec3(0.93, 0.97, 1.0), max(crest * 0.45, surf * 0.85));
+        color = mix(color, vec3(0.93, 0.97, 1.0), max(crest * 0.4, surf * 0.62));
         float far = smoothstep(150.0, 640.0, distance(cameraPosition, vWorld));
         color = mix(color, uFog, far);
         gl_FragColor = vec4(color, mix(0.97, 0.7, shallow));

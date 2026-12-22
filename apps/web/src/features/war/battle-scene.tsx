@@ -620,7 +620,7 @@ export default function BattleScene({
         ))}
       </ul>
 
-      {inset && !cinema && view?.subScene ? (
+      {inset && !cinema && view?.canInset && view.subScene ? (
         <button
           ref={insetRef}
           className="bt-inset"

@@ -39,6 +39,8 @@ export class Stage {
   readonly renderer: THREE.WebGLRenderer;
   inset: Inset | null = null;
   quality: Quality = 2;
+  /** Pixels of panel along the bottom: the picture is centred above them. */
+  footer = 0;
 
   private readonly insetCamera = new THREE.PerspectiveCamera(
     38,
@@ -204,7 +206,9 @@ export class Stage {
     this.last = performance.now();
     const frame = (now: number): void => {
       if (this.disposed) return;
-      const elapsed = now - this.last;
+      this.raf = requestAnimationFrame(frame);
+      // The first frame may be stamped a moment before the scene was built.
+      const elapsed = Math.max(0, now - this.last);
       this.last = now;
       const dt = Math.min(0.06, elapsed / 1000);
       this.wind.value += dt;
@@ -215,7 +219,6 @@ export class Stage {
       this.onFrame(dt);
       this.draw();
       this.adapt(elapsed);
-      this.raf = requestAnimationFrame(frame);
     };
     this.raf = requestAnimationFrame(frame);
   }
@@ -223,6 +226,14 @@ export class Stage {
   private draw(): void {
     const { renderer } = this;
     renderer.shadowMap.needsUpdate = this.quality > 0;
+    this.camera.setViewOffset(
+      this.width,
+      this.height,
+      0,
+      this.footer / 2,
+      this.width,
+      this.height,
+    );
     renderer.setScissorTest(false);
     renderer.setViewport(0, 0, this.width, this.height);
     renderer.render(this.scene, this.camera);
@@ -294,6 +305,10 @@ export class Stage {
     this.particles.dispose();
     this.models.dispose();
     this.renderer.dispose();
-    this.renderer.forceContextLoss();
+    // Give the graphics memory back at once, unless the canvas lives on (React
+    // may take a scene down and set it up again on the same one).
+    window.setTimeout(() => {
+      if (!this.canvas.isConnected) this.renderer.forceContextLoss();
+    });
   }
 }

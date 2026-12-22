@@ -31,6 +31,7 @@ import {
 } from '@empire/domain';
 import type {
   BattleState,
+  ForceSpec,
   Castle,
   EmpireEconomy,
   Position,
@@ -41,6 +42,9 @@ import type {
 const WorldMap = lazy(() => import('./features/map/world-map.tsx'));
 const MarchScene = lazy(() => import('./features/war/march-scene.tsx'));
 // The 3D scenes pull in a large graphics library, so they load when needed.
+const SiegeScene = lazy(() => import('./features/siege/siege-scene.tsx'));
+const NavalScene = lazy(() => import('./features/war/naval-scene.tsx'));
+const ParadeScene = lazy(() => import('./features/war/parade-scene.tsx'));
 const BattleScene = lazy(() => import('./features/war/battle-scene.tsx'));
 import {
   API_BASE_URL,
@@ -54,7 +58,6 @@ import {
   IS_LOCAL_DEMO_MODE,
 } from './services/worlds-api.js';
 import { useSimulatorStore } from './stores/simulator-store.js';
-import SiegeScene from './features/siege/siege-scene.js';
 import {
   SiegeSetupPanel,
   type SiegePreset,
@@ -70,7 +73,6 @@ import {
   type MarchPlan,
   type WarStart,
 } from './features/war/war-room.js';
-import NavalScene from './features/war/naval-scene.js';
 import {
   BattleSummary,
   WarDefeatDialog,
@@ -253,6 +255,11 @@ export default function App() {
   const [warRoom, setWarRoom] = useState<WarRoomRequest | null>(null);
   const [warContext, setWarContext] = useState<WarContext | null>(null);
   const [marchPlan, setMarchPlan] = useState<MarchPlan | null>(null);
+  /** The king's march-out, and what follows it. */
+  const [parade, setParade] = useState<{
+    force: ForceSpec;
+    next: () => void;
+  } | null>(null);
   const [navalLaunch, setNavalLaunch] = useState<BattleLaunch | null>(null);
   const [instantBattle, setInstantBattle] = useState<{
     launch: BattleLaunch;
@@ -731,10 +738,16 @@ export default function App() {
     else setBattleLaunch(launch);
   };
 
+  const withParade = (force: ForceSpec | null, next: () => void): void => {
+    if (force) setParade({ force, next });
+    else next();
+  };
+
   const handleWarStart = (request: WarStart): void => {
     setWarRoom(null);
     if (request.mode === 'MARCH') {
-      setMarchPlan(request.plan);
+      const { plan } = request;
+      withParade(plan.parade, () => setMarchPlan(plan));
     } else if (request.mode === 'INSTANT') {
       const launch = request.launch;
       setInstantBattle({
@@ -742,7 +755,11 @@ export default function App() {
         battle: autoResolveBattle(withNavalBonus(launch).setup),
       });
     } else {
-      proceedToBattle(request.launch);
+      const { launch } = request;
+      withParade(
+        launch.parade ? (launch.setup.attackers[0] ?? null) : null,
+        () => proceedToBattle(launch),
+      );
     }
   };
 
@@ -2097,23 +2114,39 @@ export default function App() {
           />
         </Suspense>
       ) : null}
+      {parade ? (
+        <Suspense fallback={<SceneLoading />}>
+          <ParadeScene
+            force={parade.force}
+            onDone={() => {
+              setParade(null);
+              parade.next();
+            }}
+          />
+        </Suspense>
+      ) : null}
       {navalLaunch ? (
-        <NavalScene
-          attackerName={navalLaunch.setup.attackers[0]?.name ?? 'The attackers'}
-          attackerColor={navalLaunch.setup.attackers[0]?.color ?? '#c9c6b4'}
-          defenderName={navalLaunch.setup.defenders[0]?.name ?? 'the defenders'}
-          ships={Math.round(
-            navalLaunch.setup.attackers.reduce(
-              (sum, force) => sum + force.soldiers,
+        <Suspense fallback={<SceneLoading />}>
+          <NavalScene
+            attackerName={
+              navalLaunch.setup.attackers[0]?.name ?? 'the attackers'
+            }
+            attackerColor={navalLaunch.setup.attackers[0]?.color ?? '#c9c6b4'}
+            defenderName={
+              navalLaunch.setup.defenders[0]?.name ?? 'the defenders'
+            }
+            defenderColor={navalLaunch.setup.defenders[0]?.color ?? '#8a8672'}
+            ships={navalLaunch.setup.attackers.reduce(
+              (sum, force) => sum + force.soldiers / 11,
               0,
-            ) / 11,
-          )}
-          onDone={() => {
-            const launch = navalLaunch;
-            setNavalLaunch(null);
-            setBattleLaunch(withNavalBonus(launch));
-          }}
-        />
+            )}
+            onDone={() => {
+              const launch = navalLaunch;
+              setNavalLaunch(null);
+              setBattleLaunch(withNavalBonus(launch));
+            }}
+          />
+        </Suspense>
       ) : null}
       {instantBattle ? (
         <BattleSummary
@@ -2164,13 +2197,15 @@ export default function App() {
         </Suspense>
       ) : null}
       {siegeLaunch ? (
-        <SiegeScene
-          launch={siegeLaunch}
-          onAbandon={() => setSiegeLaunch(null)}
-          onFinish={(finished, calls) =>
-            void settleSiege(siegeLaunch, finished, calls)
-          }
-        />
+        <Suspense fallback={<SceneLoading />}>
+          <SiegeScene
+            launch={siegeLaunch}
+            onAbandon={() => setSiegeLaunch(null)}
+            onFinish={(finished, calls) =>
+              void settleSiege(siegeLaunch, finished, calls)
+            }
+          />
+        </Suspense>
       ) : null}
     </main>
   );
