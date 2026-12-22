@@ -165,6 +165,17 @@ export class BattleView {
   insetEnabled = true;
   /** Lets the director drive the main camera as well. */
   cinema = false;
+  rider: number | null = null;
+  heading = 0;
+  tilt = 0;
+  ride(unit: BattleUnit | null) {
+    this.rider = unit?.id ?? null;
+    if (unit) {
+      this.heading = unit.side === 'A' ? Math.PI / 2 : -Math.PI / 2;
+      this.tilt = 0;
+    }
+    this.cut = true;
+  }
 
   private readonly rig: {
     x: number;
@@ -824,7 +835,7 @@ export class BattleView {
         );
       }
     }
-    if (unit.type === 'KING') {
+    if (unit.type === 'KING' && unit.id !== this.rider) {
       const mount = this.crowds.get('king')!;
       const gait = Math.min(
         1,
@@ -1079,6 +1090,25 @@ export class BattleView {
   }
 
   private moveCamera(dt: number): void {
+    const rider = this.rider === null ? null : this.blocks.get(this.rider);
+    if (rider && rider.unit.state === 'ACTIVE') {
+      const x = rider.x,
+        z = rider.z;
+      const from = new THREE.Vector3(x, ground(x, z) + 2.72, z);
+      const at = from
+        .clone()
+        .add(
+          new THREE.Vector3(
+            Math.sin(this.heading),
+            Math.tan(this.tilt),
+            Math.cos(this.heading),
+          ).multiplyScalar(12),
+        );
+      this.stage.aim({ from, at }, dt, 0);
+      this.stage.inset = null;
+      this.stage.focusShadows(from, 55);
+      return;
+    }
     this.direct();
     if (this.cinema !== this.wasCinema) {
       this.wasCinema = this.cinema;
@@ -1283,6 +1313,11 @@ export class BattleView {
   }
 
   turn(yaw: number, pitch: number): void {
+    if (this.rider !== null) {
+      this.heading += yaw;
+      this.tilt = THREE.MathUtils.clamp(this.tilt - pitch, -0.7, 0.7);
+      return;
+    }
     this.rig.yaw += yaw;
     this.rig.pitch = THREE.MathUtils.clamp(this.rig.pitch + pitch, 0.14, 1.35);
   }

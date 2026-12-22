@@ -1,7 +1,18 @@
 import type { EmpireEconomy, WorldEvent } from '@empire/domain';
 export type Society = { population: number; support: number; fatigue: number };
-export type Invasion = { attacker: string; territory: string };
+export type Invasion = {
+  attacker: string;
+  territory: string;
+  group?: string[];
+  ally?: string;
+};
 export interface Council {
+  founded?: number;
+  decisionYear?: number;
+  atlas?: boolean;
+  relations?: Record<string, number>;
+  lastAid?: Record<string, number>;
+  envoys?: Record<string, number>;
   player: string;
   people: Record<string, Society>;
   pending: Invasion | null;
@@ -16,6 +27,8 @@ export function lastCouncil(events: readonly WorldEvent[]) {
 export function population(e: EmpireEconomy): Society {
   return { population: Math.round(e.manpower * 10), support: 72, fatigue: 0 };
 }
+const recruitsCost = (spent: number, army: boolean) =>
+  army ? Math.ceil(spent / 6) : 0;
 const clamp = (n: number) => Math.min(100, Math.max(0, n));
 export function budget(
   e: EmpireEconomy,
@@ -33,20 +46,25 @@ export function budget(
     e.income *
       (tax / 20) *
       (0.55 + s.support / 160) *
-      Math.min(1.25, 0.65 + 0.18 * lands),
+      (0.85 + 0.15 * Math.sqrt(lands)),
   );
   const grain = Math.round(
-    e.harvest * ([0.78, 1, 1.22, 1, 0.93][year % 5] ?? 1),
+    (1 + 0.08 * Math.sqrt(Math.max(0, lands - 1))) *
+      e.harvest *
+      ([0.78, 1, 1.22, 1, 0.93][year % 5] ?? 1),
   );
   const consumption = Math.ceil(s.population * 0.09 + e.manpower * 0.45);
+  const intensive = policy === 'arsenal';
   const investment =
-    policy === 'repos' ? 0 : Math.max(45, Math.round(e.income * 0.5));
+    policy === 'repos'
+      ? 0
+      : Math.max(45, Math.round(e.income * (intensive ? 1 : 0.5)));
   const spent = investment <= e.treasury ? investment : 0;
   const aid = spent && policy === 'aide',
     farm = spent && policy === 'fermes',
-    army = spent && policy === 'armée';
+    army = spent && (policy === 'armée' || intensive);
   const balance = revenue - upkeep - spent,
-    food = grain - consumption;
+    food = grain - consumption - recruitsCost(spent, !!army);
   const hunger = Math.max(0, -food - e.food),
     debt = Math.max(0, -balance - e.treasury);
   const fatigue = clamp(s.fatigue + (war ? 17 : -10));
@@ -59,7 +77,12 @@ export function budget(
       (hunger ? 16 : 0) -
       (debt ? 12 : 0),
   );
-  const recruits = army ? Math.floor(s.population * 0.012) : 0;
+  const recruits = army
+    ? Math.min(
+        Math.floor(s.population * 0.06),
+        Math.max(1, Math.floor(spent / 24)),
+      )
+    : 0;
   const people = {
     population: Math.max(
       1,
@@ -81,8 +104,10 @@ export function budget(
     harvest: farm ? Math.ceil(e.harvest * 0.12) : 0,
     manpower: recruits - (hunger || debt ? Math.ceil(e.manpower * 0.09) : 0),
     readiness:
-      (army ? 5 : 0) + (support < 40 ? -12 : 0) - Math.ceil(fatigue / 10),
-    cannons: army ? 2 : 0,
+      (army ? (intensive ? 9 : 5) : 0) +
+      (support < 40 ? -12 : 0) -
+      Math.ceil(fatigue / 10),
+    cannons: army ? Math.max(1, Math.floor(spent / 48)) : 0,
   };
   return { people, delta, investment, spent, balance, food, hunger, debt };
 }

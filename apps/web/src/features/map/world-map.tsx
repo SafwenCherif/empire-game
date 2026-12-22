@@ -1,3 +1,4 @@
+import { places } from '../../atlas.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   GeoJSONSource,
@@ -159,6 +160,7 @@ export interface CapitalOnMap {
 }
 
 interface WorldMapProps {
+  focusCity?: Position;
   /** Increment to start the freehand drawing tool from outside the map. */
   drawRequest?: number;
   capitals: readonly CapitalOnMap[];
@@ -251,6 +253,7 @@ function drawingCollection(points: Position[]): FeatureCollection {
 }
 
 export default function WorldMap({
+  focusCity,
   drawRequest = 0,
   capitals,
   castles,
@@ -267,6 +270,10 @@ export default function WorldMap({
 }: WorldMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
+  useEffect(() => {
+    if (focusCity)
+      mapRef.current?.flyTo({ center: focusCity, zoom: 6, duration: 950 });
+  }, [focusCity]);
   const labelMarkersRef = useRef<Marker[]>([]);
   const capitalMarkersRef = useRef<Marker[]>([]);
   const syncLabelsRef = useRef<() => void>(() => undefined);
@@ -347,7 +354,7 @@ export default function WorldMap({
     for (const territory of territories) {
       if (!hasGeometry(territory.geometry)) continue;
       const ownerEmpireId = ownership[territory.id] ?? null;
-      if (!ownerEmpireId) {
+      if (!ownerEmpireId || territories.length > 250) {
         unownedFeatures.push({
           type: 'Feature',
           properties: {
@@ -412,6 +419,10 @@ export default function WorldMap({
     for (const marker of labelMarkersRef.current) marker.remove();
     // A captured castle's land is labelled by the castle itself; a second
     // label would sit right on top of its icon.
+    if (latestPropsRef.current.data.features.length > 250) {
+      labelMarkersRef.current = [];
+      return;
+    }
     labelMarkersRef.current = latestPropsRef.current.data.features
       .filter(
         (feature) =>
@@ -432,6 +443,25 @@ export default function WorldMap({
       });
   };
 
+  function syncCities() {
+    const src = mapRef.current?.getSource('city-nodes');
+    if (src instanceof GeoJSONSource)
+      src.setData({
+        type: 'FeatureCollection',
+        features: latestPropsRef.current.data.features.flatMap((f) => {
+          const c = places.get(f.properties.territoryId);
+          return c
+            ? [
+                {
+                  type: 'Feature' as const,
+                  geometry: { type: 'Point' as const, coordinates: c.center },
+                  properties: { name: c.name },
+                },
+              ]
+            : [];
+        }),
+      });
+  }
   const updateDrawingSource = (points: Position[]): void => {
     const source = mapRef.current?.getSource(DRAW_SOURCE);
     if (source instanceof GeoJSONSource) {
@@ -528,9 +558,9 @@ export default function WorldMap({
     const map = new MapLibreMap({
       container: containerRef.current,
       style: BASE_MAP_STYLE,
-      center: [16, 34],
-      zoom: 3.3,
-      minZoom: 1.5,
+      center: [10, 20],
+      zoom: 1.1,
+      minZoom: 0.5,
       maxZoom: 9,
     });
     mapRef.current = map;
@@ -593,6 +623,39 @@ export default function WorldMap({
           'line-width': 1.25,
         },
       });
+      map.addSource('city-nodes', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] },
+      });
+      map.addLayer({
+        id: 'city-dots',
+        source: 'city-nodes',
+        type: 'circle',
+        paint: {
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 1.2, 6, 4],
+          'circle-color': '#fce9ae',
+          'circle-stroke-width': 1,
+          'circle-stroke-color': '#223433',
+        },
+      });
+      map.addLayer({
+        id: 'city-names',
+        source: 'city-nodes',
+        type: 'symbol',
+        minzoom: 3,
+        layout: {
+          'text-field': ['get', 'name'],
+          'text-size': 13,
+          'text-offset': [0, 1.1],
+          'text-font': ['Open Sans Regular'],
+        },
+        paint: {
+          'text-color': '#fff5d8',
+          'text-halo-color': '#152827',
+          'text-halo-width': 1.6,
+        },
+      });
+      syncCities();
       ensureCastleImages(map, latestPropsRef.current.castleData);
       map.addSource(CASTLE_SOURCE, {
         type: 'geojson',
@@ -804,6 +867,7 @@ export default function WorldMap({
     const source = mapRef.current?.getSource(TERRITORY_SOURCE);
     if (source instanceof GeoJSONSource) {
       source.setData(featureCollection);
+      syncCities();
       syncLabelsRef.current();
     }
     const borderSource = mapRef.current?.getSource(TERRITORY_BORDER_SOURCE);
@@ -815,18 +879,25 @@ export default function WorldMap({
     const map = mapRef.current;
     if (!map) return;
     for (const marker of capitalMarkersRef.current) marker.remove();
-    capitalMarkersRef.current = capitals.map((capital) => {
-      const element = document.createElement('div');
-      element.className = 'capital-marker';
-      element.style.setProperty('--capital-color', capital.color);
-      element.title = `Capital of ${capital.name}`;
-      element.setAttribute('aria-label', `Capital of ${capital.name}`);
-      element.textContent = '\u2605';
-      return new Marker({ element, anchor: 'center' })
-        .setLngLat(capital.position)
-        .addTo(map);
-    });
-  }, [capitals]);
+    capitalMarkersRef.current = capitals
+      .filter(
+        (c) =>
+          capitals.length < 20 ||
+          c === capitals[0] ||
+          focusedEmpireId === c.empireId,
+      )
+      .map((capital) => {
+        const element = document.createElement('div');
+        element.className = 'capital-marker';
+        element.style.setProperty('--capital-color', capital.color);
+        element.title = `Capital of ${capital.name}`;
+        element.setAttribute('aria-label', `Capital of ${capital.name}`);
+        element.textContent = '\u2605';
+        return new Marker({ element, anchor: 'center' })
+          .setLngLat(capital.position)
+          .addTo(map);
+      });
+  }, [capitals, focusedEmpireId]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -882,7 +953,9 @@ export default function WorldMap({
         (feature) => feature.properties.territoryId === selectedTerritoryId,
       );
       if (territory) {
-        const center = labelPosition(territory.geometry);
+        const center =
+          places.get(selectedTerritoryId)?.center ??
+          labelPosition(territory.geometry);
         const bounds = map.getBounds();
         const visible =
           center[0] >= bounds._sw.lng &&

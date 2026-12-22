@@ -67,10 +67,7 @@ import {
   IS_LOCAL_DEMO_MODE,
 } from './services/worlds-api.js';
 import { useSimulatorStore } from './stores/simulator-store.js';
-import {
-  SiegeSetupPanel,
-  type SiegePreset,
-} from './features/siege/siege-setup.js';
+import { SiegeSetupPanel } from './features/siege/siege-setup.js';
 import type {
   ReinforcementCall,
   SiegeLaunch,
@@ -86,8 +83,9 @@ import {
   BattleSummary,
   WarDefeatDialog,
 } from './features/war/battle-summary.js';
-import { loadScenario } from './features/scenarios/load-scenario.js';
-import { SCENARIOS, type Scenario } from './features/scenarios/scenarios.js';
+import { chronicle } from './chronicle.js';
+import { atlas, places, realm, homeland, spoils } from './atlas.js';
+
 import { YearTimeline } from './features/timeline/year-timeline.js';
 import {
   clipDrawnToLand,
@@ -260,7 +258,7 @@ export default function App() {
     null,
   );
   const [siegeLaunch, setSiegeLaunch] = useState<SiegeLaunch | null>(null);
-  const [siegePreset, setSiegePreset] = useState<SiegePreset | null>(null);
+
   const [warRoom, setWarRoom] = useState<WarRoomRequest | null>(null);
   const [warContext, setWarContext] = useState<WarContext | null>(null);
   const [marchPlan, setMarchPlan] = useState<MarchPlan | null>(null);
@@ -292,9 +290,18 @@ export default function App() {
   const [battleLaunch, setBattleLaunch] = useState<BattleLaunch | null>(null);
   const [warBusy, setWarBusy] = useState(false);
   const [warError, setWarError] = useState<string | null>(null);
+  const [capitalId, setCapitalId] = useState('');
+  const [realmName, setRealmName] = useState('');
+  const [realmColor, setRealmColor] = useState('#19845e');
+  const [focusCity, setFocusCity] = useState<Position>();
+  const [searchCity, setSearchCity] = useState('');
+  const [free, setFree] = useState(false);
+  const [group, setGroup] = useState<string[]>([]);
+  const [friend, setFriend] = useState('');
+  const [supporter, setSupporter] = useState('');
   const [scenarioBusy, setScenarioBusy] = useState(false);
   const [scenarioError, setScenarioError] = useState<string | null>(null);
-  const scenarioPresetRef = useRef<SiegePreset | null>(null);
+
   const [besiegeBusy, setBesiegeBusy] = useState(false);
   const [besiegeError, setBesiegeError] = useState<string | null>(null);
   const [besiegeFeedback, setBesiegeFeedback] = useState<{
@@ -430,14 +437,6 @@ export default function App() {
 
   useEffect(() => {
     setBesiegeError(null);
-    const preset = scenarioPresetRef.current;
-    if (preset && preset.castleId === selectedCastleId) {
-      // A freshly loaded scenario suggests who should besiege, and how.
-      scenarioPresetRef.current = null;
-      setSiegePreset(preset);
-    } else {
-      setSiegePreset(null);
-    }
   }, [selectedCastleId]);
 
   const [fileBusy, setFileBusy] = useState(false);
@@ -640,6 +639,10 @@ export default function App() {
         throw Error('Sauvegarde refusée. Vérifie le fichier et sa version.');
       const loaded = await response.json();
       setSnapshot(loaded);
+      setGroup([]);
+      setFriend('');
+      setSupporter('');
+      setFocusCity(undefined);
       setTax(
         (lastCouncil(loaded.events)?.metadata.soloV2 as Council | undefined)
           ?.tax ?? 20,
@@ -775,6 +778,13 @@ export default function App() {
     }
   };
 
+  const founding = IS_LOCAL_DEMO_MODE && !free && !empires.length;
+  const capital = places.get(capitalId);
+  function pickCity(id: string | null) {
+    setCapitalId(id ?? '');
+    setFocusCity(id ? places.get(id)?.center : undefined);
+    setScenarioError(null);
+  }
   const active = empires.filter(
     (e) =>
       state.activeEmpireIds.includes(e.id) &&
@@ -791,7 +801,7 @@ export default function App() {
   const busy =
     warBusy || scenarioBusy || fileBusy || besiegeBusy || !!draftGeometry;
   const finished =
-    !!player && present && (!me || foreign.length === 0 || !society?.support);
+    !!player && present && (!me || active.length === 1 || !society?.support);
   const canOrder = !!player && present && !finished && !busy && !pending;
   const startSolo = async (id: string, at = year) => {
     const solo: Council = {
@@ -839,13 +849,23 @@ export default function App() {
     if (!t) return;
     const defender = state.ownership[t.id];
     if (!defender || defender === inv.attacker) return;
+    if (inv.attacker === player && partners.some((e) => e.id === supporter))
+      inv = { ...inv, ally: supporter };
     setObjective(inv);
     setWarRoom({
       attackerId: inv.attacker,
       defenderId: defender,
       lock: true,
-      defaultPlace: geometryCentroid(t.geometry),
-      note: 'Enjeu : ' + t.name + ' · Vous commandez uniquement votre empire.',
+      defaultPlace: places.get(t.id)?.center ?? geometryCentroid(t.geometry),
+      note:
+        'Enjeu : ' +
+        [
+          t.name,
+          ...(inv.group ?? []).map(
+            (id) => territories.find((x) => x.id === id)?.name,
+          ),
+        ].join(', ') +
+        ' · Vous commandez uniquement votre empire.',
     });
   }
   const lands = (id: string) =>
@@ -858,6 +878,139 @@ export default function App() {
         [e.actorEmpireId, e.targetEmpireId].includes(id),
     );
   const canCampaign = canOrder && !!player && !fought(player);
+  const pact = (id: string) =>
+    !!player && alliancePairs.has([player, id].sort().join('|'));
+  const partners = active.filter((e) => pact(e.id));
+  const relation = (id: string) => council?.relations?.[id] ?? 35;
+  const contacts = active
+    .filter((e) => e.id !== player)
+    .sort((a, b) => {
+      const pos = (player && empireCentroids[player]) || ([0, 0] as Position);
+      return (
+        haversineKm(pos, empireCentroids[a.id] ?? pos) -
+        haversineKm(pos, empireCentroids[b.id] ?? pos)
+      );
+    });
+  const contact =
+    contacts.find((e) => e.id === friend) ??
+    contacts.find((e) => e.id === selectedOwnerId) ??
+    contacts[0];
+  const trust = contact ? relation(contact.id) : 0;
+  const gift = contact
+    ? Math.min(
+        Math.floor(economies[contact.id]!.treasury * 0.18),
+        Math.floor(trust * 1.8),
+      )
+    : 0;
+  async function talk(action: 'gift' | 'join' | 'break' | 'aid') {
+    if (!contact || !player || !council || !canOrder) return;
+    const id = contact.id;
+    const next = {
+      ...council,
+      relations: { ...council.relations },
+      lastAid: { ...council.lastAid },
+      envoys: { ...council.envoys },
+    };
+    const delta: Record<string, Partial<EmpireEconomy>> = {};
+    if (action === 'gift') {
+      if (economies[player]!.treasury < 65 || next.envoys[id] === year) return;
+      delta[player] = { treasury: -65 };
+      delta[id] = { treasury: 65 };
+      next.envoys[id] = year;
+      next.relations[id] = Math.min(100, trust + 20);
+      next.report = 'Ambassade reçue · Amitié +20';
+    } else if (action === 'aid') {
+      if (!pact(id) || next.lastAid[id] === year || gift <= 0) return;
+      next.lastAid[id] = year;
+      delta[player] = { treasury: gift };
+      delta[id] = { treasury: -gift };
+      next.report =
+        contact.name + ' finance votre couronne : +' + gift + ' or.';
+    } else if (action === 'join') {
+      if (trust < 60) return;
+      next.report = 'Pacte militaire avec ' + contact.name + '.';
+    } else {
+      next.relations[id] = 10;
+      setSupporter('');
+      next.report = 'Pacte rompu · ' + contact.name;
+    }
+    await postWarEvent({
+      type: action === 'join' || action === 'break' ? 'ALLIANCE' : 'CUSTOM',
+      actorEmpireId: player,
+      targetEmpireId: id,
+      title: next.report,
+      description: null,
+      territoryIds: [],
+      metadata: {
+        soloV2: next,
+        ...economyDeltaMetadata(delta),
+        ...(action === 'break' ? ALLIANCE_DISSOLVED : {}),
+      },
+    });
+  }
+  const nearTargets =
+    selectedTerritory && selectedOwnerId && selectedOwnerId !== player
+      ? lands(selectedOwnerId)
+          .filter((t) => t.id !== selectedTerritory.id)
+          .map((t) => {
+            const at = places.get(t.id)?.center ?? geometryCentroid(t.geometry),
+              from =
+                places.get(selectedTerritory.id)?.center ??
+                geometryCentroid(selectedTerritory.geometry);
+            return { t, d: at && from ? haversineKm(at, from) : Infinity };
+          })
+          .filter((x) => x.d < 650)
+          .sort((a, b) => a.d - b.d)
+          .slice(0, 4)
+          .map((x) => x.t)
+      : [];
+  const extra = nearTargets.filter((t) => group.includes(t.id)).slice(0, 2);
+  const ownLand = player ? lands(player) : [];
+  const dilemma =
+    council?.atlas && me && society && council.decisionYear !== year
+      ? chronicle(
+          places.get(me.capitalTerritoryId ?? '')?.name ?? me.name,
+          year - (council.founded ?? world.startYear),
+          ownLand.length,
+          society.support,
+        )
+      : null;
+  async function decide(index: number) {
+    const choice = dilemma?.choices[index];
+    if (!choice || !me || !council || !society || !canOrder) return;
+    const eco = economies[me.id]!;
+    if (eco.treasury < choice.gold || eco.food < choice.food) return;
+    const updated = {
+      ...council,
+      decisionYear: year,
+      report: choice.label,
+      people: {
+        ...council.people,
+        [me.id]: {
+          ...society,
+          support: Math.max(0, Math.min(100, society.support + choice.support)),
+        },
+      },
+    };
+    await postWarEvent({
+      type: 'CUSTOM',
+      title: dilemma!.title,
+      actorEmpireId: me.id,
+      targetEmpireId: null,
+      territoryIds: [],
+      description: choice.label,
+      metadata: {
+        soloV2: updated,
+        ...economyDeltaMetadata({
+          [me.id]: {
+            treasury: -choice.gold,
+            food: -choice.food,
+            ...choice.benefit,
+          },
+        }),
+      },
+    });
+  }
   const preview =
     me && society
       ? budget(
@@ -888,6 +1041,27 @@ export default function App() {
     };
     const deltas: Record<string, Partial<EmpireEconomy>> = {};
     const reports: string[] = [];
+    const neighbors = foreign
+      .map((e) => ({
+        e,
+        d: haversineKm(
+          empireCentroids[e.id] ?? [0, 0],
+          empireCentroids[me.id] ?? [0, 0],
+        ),
+      }))
+      .sort((a, b) => a.d - b.d)
+      .slice(0, 4);
+    const enemy = neighbors.find(
+      ({ e }) =>
+        strategy(
+          economies[e.id]!,
+          council.people[e.id] ?? population(economies[e.id]!),
+          economies[me.id]!,
+          year + 1,
+        ).attack &&
+        !fought(e.id) &&
+        (council.relations?.[e.id] ?? 0) < 60,
+    )?.e;
     for (const e of active) {
       const id = e.id,
         eco = economies[id]!,
@@ -915,12 +1089,20 @@ export default function App() {
             (b.hunger ? ' · Famine' : '') +
             (b.debt ? ' · Soldes impayées' : ''),
         );
-      else if (foreign.includes(e)) {
+      else if (neighbors.some((n) => n.e.id === id)) {
         const seat = empireCentroids[id];
         const distance = (t: (typeof territories)[number]) =>
           seat ? haversineKm(seat, geometryCentroid(t.geometry) ?? seat) : 0;
         const goal = lands(me.id).sort((a, b) => distance(a) - distance(b))[0];
-        if (ai.attack && goal && !next.pending && !fought(id)) {
+        if (
+          ai.attack &&
+          enemy === e &&
+          (!council.atlas ||
+            (year - (council.founded ?? world.startYear)) % 3 === 1) &&
+          goal &&
+          !next.pending &&
+          !fought(id)
+        ) {
           next.pending = { attacker: id, territory: goal.id };
           reports.push(e.name + ' attaque ' + goal.name + ' !');
         } else
@@ -1017,6 +1199,63 @@ export default function App() {
           )
         : undefined;
     const gain = stake && result.winner === 'A';
+    const claimed = stake
+      ? [
+          stake,
+          ...territories
+            .filter(
+              (t) =>
+                t.id !== stake.id &&
+                objective?.group?.includes(t.id) &&
+                state.ownership[t.id] === leadB.empireId,
+            )
+            .slice(0, 2),
+        ]
+      : [];
+    const annexed = gain && claimed.length === lands(leadB.empireId).length;
+    const people = { ...council?.people };
+    let booty = '';
+    if (stake) {
+      const from = leadB.empireId,
+        to = leadA.empireId;
+      const extraCost = claimed.length - 1;
+      addDelta(deltas, to, {
+        treasury: -90 * extraCost,
+        food: -30 * extraCost,
+      });
+      if (gain) {
+        const src = people[from],
+          dest = people[to];
+        if (src && dest) {
+          const moved = Math.round(
+            (src.population * claimed.length) / lands(from).length,
+          );
+          people[from] = { ...src, population: src.population - moved };
+          people[to] = { ...dest, population: dest.population + moved };
+        }
+        if (annexed) {
+          const loot = spoils(deltas, from, to, economies[from]!);
+          booty =
+            ' Empire annexé : ' +
+            Math.floor(loot.treasury!) +
+            ' or, ' +
+            Math.floor(loot.food!) +
+            ' blé, ' +
+            loot.cannons +
+            ' canons et ' +
+            loot.manpower!.toFixed(1) +
+            ' k soldats intégrés.';
+        } else {
+          const stock = economies[from]!,
+            ratio = claimed.length / lands(from).length;
+          for (const k of ['income', 'harvest'] as const) {
+            const amount = Math.floor(stock[k] * ratio);
+            addDelta(deltas, to, { [k]: amount });
+            addDelta(deltas, from, { [k]: -amount });
+          }
+        }
+      }
+    }
     const ok = await postWarEvent(
       {
         type: gain ? 'CONQUEST' : 'CUSTOM',
@@ -1028,19 +1267,26 @@ export default function App() {
           .join(', ')}.`,
         actorEmpireId: (winner ?? leadA).empireId,
         targetEmpireId: (winner ? loser : leadB).empireId,
-        territoryIds: gain && stake ? [stake.id] : [],
+        territoryIds: gain ? claimed.map((t) => t.id) : [],
         metadata: {
           ...(gain ? { result: 'VICTORY' } : {}),
           ...(council && stake
             ? {
                 soloV2: {
                   ...council,
+                  people,
+                  relations: {
+                    ...council.relations,
+                    [player === leadA.empireId
+                      ? leadB.empireId
+                      : leadA.empireId]: 0,
+                  },
                   pending: null,
                   report:
-                    stake.name +
+                    claimed.map((t) => t.name).join(', ') +
                     ' · ' +
                     (gain
-                      ? leadA.name + ' prend la province.'
+                      ? leadA.name + ' remporte la campagne.' + booty
                       : 'La défense tient.'),
                 },
               }
@@ -1072,6 +1318,7 @@ export default function App() {
       setBattleLaunch(null);
       setInstantBattle(null);
       setObjective(null);
+      setGroup([]);
       await afterBattle(battle);
     }
   };
@@ -1193,44 +1440,39 @@ export default function App() {
     setDrawRequest((value) => value + 1);
   };
 
-  const startScenario = async (
-    scenario: Scenario,
-    side?: string,
-  ): Promise<void> => {
-    if (!IS_LOCAL_DEMO_MODE) return;
+  async function found() {
+    if (!capital || busy || empires.length || year >= world.endYear) return;
     setScenarioBusy(true);
     setScenarioError(null);
     try {
-      const { empireIds } = await loadScenario(world.id, scenario);
-      const attackerId = empireIds[scenario.focus.besiegerEmpire];
-      if (side && empireIds[side])
-        await startSolo(empireIds[side]!, scenario.year);
-      if (attackerId && (!side || attackerId === empireIds[side])) {
-        scenarioPresetRef.current = {
-          castleId: scenario.focus.castleId,
-          attackerId,
-          soldiers: scenario.focus.soldiers,
-          cannons: scenario.focus.cannons,
-        };
-      }
-      const refreshed = await loadWorld();
-      if (!refreshed) {
-        throw new Error(
-          'The scenario was created, but the map could not be reloaded. Refresh the page.',
+      const data = realm(world, capital, realmName, realmColor, year);
+      const response = await fetch(
+        API_BASE_URL + '/worlds/' + encodeURIComponent(world.id) + '/restore',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(data),
+        },
+      );
+      if (!response.ok)
+        throw Error(
+          'La création du monde a échoué. Réessaie avec une autre capitale.',
         );
-      }
-      setTimelineYear(scenario.year);
-      selectCastle(scenario.focus.castleId);
-    } catch (error) {
-      scenarioPresetRef.current = null;
+      setSnapshot(await response.json());
+      setTimelineYear(year);
+      selectTerritory(capital.id);
+      setFocusCity([...capital.center]);
+      setFileMessage('');
+      setTax(20);
+      setPolicy('repos');
+    } catch (e) {
       setScenarioError(
-        error instanceof Error ? error.message : 'The scenario failed to load.',
+        e instanceof Error ? e.message : 'Échec de la création.',
       );
     } finally {
       setScenarioBusy(false);
     }
-  };
-
+  }
   const addDelta = (
     deltas: Record<string, Partial<EmpireEconomy>>,
     empireId: string,
@@ -1594,8 +1836,10 @@ export default function App() {
           <span>EMPIRE</span>
         </a>
         <div className="world-heading">
-          <span className="eyebrow">WORLD / SANDBOX</span>
-          <h1>{world.name}</h1>
+          <span className="eyebrow">
+            {player ? 'V2 / RÈGNE' : 'V2 / MONDE'}
+          </span>
+          <h1>{founding ? 'Atlas du monde' : (me?.name ?? world.name)}</h1>
         </div>
         <div className="topbar-status">
           <span
@@ -1623,7 +1867,9 @@ export default function App() {
             <span className="map-caption-dot" />
             <span>EMPIRE TERRITORIES</span>
             <span className="caption-divider">/</span>
-            <span>{territories.length} MAPPED</span>
+            <span>
+              {founding ? atlas.length : territories.length} DISTRICTS
+            </span>
           </div>
           <Suspense
             fallback={
@@ -1631,20 +1877,33 @@ export default function App() {
             }
           >
             <WorldMap
-              territories={territories}
+              focusCity={focusCity}
+              territories={founding ? atlas : territories}
               empires={empires}
               ownership={state.ownership}
-              castles={castleViews}
+              castles={founding ? [] : castleViews}
               capitals={capitalMarkers}
               drawRequest={drawRequest}
               selectedCastleId={selectedCastleId}
               onSelectCastle={selectCastle}
-              selectedTerritoryId={selectedTerritoryId}
+              selectedTerritoryId={
+                founding ? capitalId || null : selectedTerritoryId
+              }
               focusedEmpireId={selectedEmpireId}
               canDraw={
-                !player && IS_LOCAL_DEMO_MODE && world.status === 'ACTIVE'
+                !founding &&
+                !player &&
+                IS_LOCAL_DEMO_MODE &&
+                world.status === 'ACTIVE'
               }
-              onSelectTerritory={selectTerritory}
+              onSelectTerritory={
+                founding
+                  ? pickCity
+                  : (id) => {
+                      setGroup([]);
+                      selectTerritory(id);
+                    }
+              }
               onDrawComplete={(geometry) => {
                 let clipped: TerritoryGeometry | null;
                 try {
@@ -1718,9 +1977,11 @@ export default function App() {
               </span>
             ) : (
               <>
-                {player
-                  ? 'Sélectionnez une province ennemie ou un château pour attaquer.'
-                  : 'Select territory · Draw land and found empires'}
+                {founding
+                  ? 'Choisis ton premier district sur la carte.'
+                  : player
+                    ? 'Sélectionnez une province ennemie ou un château pour attaquer.'
+                    : 'Select territory · Draw land and found empires'}
               </>
             )}
           </div>
@@ -1729,26 +1990,83 @@ export default function App() {
         <aside className="info-panel" aria-label="World information">
           {IS_LOCAL_DEMO_MODE && (
             <section className="detail-section">
-              {!player && !empires.length && (
+              {founding && (
                 <div className="local-action">
-                  <div className="panel-kicker">SOLO · CONSTANTINOPLE 1453</div>
+                  <div className="panel-kicker">CHAPITRE I · LA FONDATION</div>
+                  <h2>Où fonder ton empire ?</h2>
                   <p className="muted-copy">
-                    Choisis ton empire. L’ordinateur gouverne l’autre sur la
-                    même carte.
+                    Clique sur un district ou choisis ta capitale. Tes premiers
+                    colons peuvent occuper au maximum 5 000 km².
                   </p>
-                  {SCENARIOS[0]!.empires.map((e) => (
-                    <button
-                      className="button-primary"
-                      key={e.key}
-                      disabled={busy || isPlaying}
-                      onClick={() => void startScenario(SCENARIOS[0]!, e.key)}
+                  <label>
+                    Capitale
+                    <select
+                      value={capitalId}
+                      onChange={(e) => pickCity(e.target.value)}
                     >
-                      {e.key === 'ottoman'
-                        ? 'Empire ottoman · conquête'
-                        : 'Byzance · défense difficile'}
-                    </button>
-                  ))}
+                      <option value="">Choisir une ville…</option>
+                      {[...atlas]
+                        .sort((a, b) => a.name.localeCompare(b.name))
+                        .map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                  {capital && (
+                    <>
+                      <div className="fact-row">
+                        <strong>{capital.name}</strong>
+                        <span>
+                          {formatArea(homeland(capital).areaSqKm)} km²
+                        </span>
+                      </div>
+                      <label>
+                        Nom de l’empire
+                        <input
+                          className="text-input"
+                          maxLength={44}
+                          value={realmName}
+                          onChange={(e) => setRealmName(e.target.value)}
+                          placeholder={'Empire de ' + capital.name}
+                        />
+                      </label>
+                      <label>
+                        Bannière{' '}
+                        <input
+                          type="color"
+                          value={realmColor}
+                          onChange={(e) => setRealmColor(e.target.value)}
+                        />
+                      </label>
+                      <button
+                        className="button-primary"
+                        disabled={busy || isPlaying || year >= world.endYear}
+                        onClick={() => void found()}
+                      >
+                        {busy ? 'Fondation…' : 'Fonder mon empire'}
+                      </button>
+                    </>
+                  )}
+                  {scenarioError && <p role="alert">{scenarioError}</p>}
+                  <button
+                    className="button-secondary"
+                    disabled={busy}
+                    onClick={() => setFree(true)}
+                  >
+                    Mode libre · dessin manuel
+                  </button>
                 </div>
+              )}
+              {free && !empires.length && (
+                <button
+                  className="button-secondary"
+                  disabled={busy}
+                  onClick={() => setFree(false)}
+                >
+                  Choisir une capitale
+                </button>
               )}
               {!player && active.length >= 2 && (
                 <details className="local-action">
@@ -1821,6 +2139,138 @@ export default function App() {
                                 {society.fatigue} %
                               </strong>
                             </div>
+                            <div className="fact-row">
+                              <span>Canons / préparation</span>
+                              <strong>
+                                {economies[player]!.cannons} /{' '}
+                                {Math.round(economies[player]!.readiness)} %
+                              </strong>
+                            </div>
+                            <div className="fact-row">
+                              <span>Districts / revenus</span>
+                              <strong>
+                                {ownLand.length} /{' '}
+                                {Math.round(economies[player]!.income)} or
+                              </strong>
+                            </div>
+                            {council.atlas && (
+                              <p className="muted-copy">
+                                {ownLand.length < 3
+                                  ? 'I · Fonde ta première province : ' +
+                                    ownLand.length +
+                                    '/3 districts.'
+                                  : !partners.length
+                                    ? 'II · Obtiens un pacte militaire.'
+                                    : ownLand.length < 10
+                                      ? 'III · Deviens une puissance régionale : ' +
+                                        ownLand.length +
+                                        '/10.'
+                                      : 'IV · Étends ton influence sur les autres continents.'}
+                              </p>
+                            )}
+                            {dilemma && !pending && (
+                              <div className="crown-choice">
+                                <strong>{dilemma.title}</strong>
+                                <p>{dilemma.story}</p>
+                                {dilemma.choices.map((c, i) => (
+                                  <button
+                                    key={i}
+                                    className="button-secondary"
+                                    disabled={
+                                      busy ||
+                                      economies[player]!.treasury < c.gold ||
+                                      economies[player]!.food < c.food
+                                    }
+                                    onClick={() => void decide(i)}
+                                  >
+                                    {c.label}
+                                  </button>
+                                ))}
+                                <small>
+                                  Décision facultative · cette année uniquement
+                                </small>
+                              </div>
+                            )}
+                            {contact && !pending && (
+                              <details className="local-action">
+                                <summary>
+                                  Diplomatie · {partners.length} allié(s)
+                                </summary>
+                                <select
+                                  aria-label="Cour étrangère"
+                                  value={contact.id}
+                                  onChange={(e) => setFriend(e.target.value)}
+                                >
+                                  {contacts.map((e) => (
+                                    <option key={e.id} value={e.id}>
+                                      {e.name} · {relation(e.id)} %
+                                    </option>
+                                  ))}
+                                </select>
+                                <p className="muted-copy">
+                                  Amitié {trust} % · Pacte dès 60 %. Plus la
+                                  confiance monte, plus le soutien augmente.
+                                </p>
+                                <button
+                                  className="button-secondary"
+                                  disabled={
+                                    busy ||
+                                    trust >= 100 ||
+                                    council.envoys?.[contact.id] === year ||
+                                    economies[player]!.treasury < 65
+                                  }
+                                  onClick={() => void talk('gift')}
+                                >
+                                  Ambassade · 65 or (+20)
+                                </button>
+                                {pact(contact.id) ? (
+                                  <>
+                                    <button
+                                      className="button-secondary"
+                                      disabled={
+                                        busy ||
+                                        !gift ||
+                                        council.lastAid?.[contact.id] === year
+                                      }
+                                      onClick={() => void talk('aid')}
+                                    >
+                                      Demander {gift} or
+                                    </button>
+                                    <button
+                                      className="button-secondary"
+                                      disabled={busy}
+                                      onClick={() => void talk('break')}
+                                    >
+                                      Rompre le pacte
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    className="button-primary"
+                                    disabled={busy || trust < 60}
+                                    onClick={() => void talk('join')}
+                                  >
+                                    Proposer une alliance
+                                  </button>
+                                )}
+                              </details>
+                            )}
+                            {partners.length > 0 && !pending && (
+                              <label>
+                                Coalition offensive
+                                <select
+                                  value={supporter}
+                                  onChange={(e) => setSupporter(e.target.value)}
+                                >
+                                  <option value="">Combattre seul</option>
+                                  {partners.map((e) => (
+                                    <option key={e.id} value={e.id}>
+                                      {e.name} · {relation(e.id)} %
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
                             {pending ? (
                               <>
                                 <button
@@ -1895,6 +2345,9 @@ export default function App() {
                                     <option value="repos">Épargner</option>
                                     <option value="aide">Aide civile</option>
                                     <option value="fermes">Agriculture</option>
+                                    <option value="arsenal">
+                                      Arsenal · effort double
+                                    </option>
                                     <option value="armée">
                                       Recrutement et canons
                                     </option>
@@ -1934,18 +2387,66 @@ export default function App() {
                                   foreign.some(
                                     (e) => e.id === selectedOwnerId,
                                   ) && (
-                                    <button
-                                      className="button-secondary"
-                                      disabled={!canCampaign}
-                                      onClick={() =>
-                                        fight({
-                                          attacker: player,
-                                          territory: selectedTerritory.id,
-                                        })
-                                      }
-                                    >
-                                      Attaquer · {selectedTerritory.name}
-                                    </button>
+                                    <>
+                                      <strong>{selectedOwner?.name}</strong>
+                                      {nearTargets.length > 0 && (
+                                        <details>
+                                          <summary>
+                                            Campagne groupée · 3 districts
+                                            maximum
+                                          </summary>
+                                          <p className="muted-copy">
+                                            Chaque district supplémentaire
+                                            engage 90 or et 30 blé, même en cas
+                                            de défaite.
+                                          </p>
+                                          {nearTargets.map((t) => (
+                                            <label key={t.id}>
+                                              <input
+                                                type="checkbox"
+                                                checked={extra.includes(t)}
+                                                disabled={
+                                                  !extra.includes(t) &&
+                                                  extra.length >= 2
+                                                }
+                                                onChange={(e) =>
+                                                  setGroup(
+                                                    e.target.checked
+                                                      ? [...group, t.id]
+                                                      : group.filter(
+                                                          (id) => id !== t.id,
+                                                        ),
+                                                  )
+                                                }
+                                              />
+                                              {t.name}
+                                            </label>
+                                          ))}
+                                        </details>
+                                      )}
+                                      <button
+                                        className="button-secondary"
+                                        disabled={
+                                          !canCampaign ||
+                                          economies[player]!.treasury <
+                                            extra.length * 90 ||
+                                          economies[player]!.food <
+                                            extra.length * 30
+                                        }
+                                        onClick={() =>
+                                          fight({
+                                            attacker: player,
+                                            territory: selectedTerritory.id,
+                                            group: extra.map((t) => t.id),
+                                          })
+                                        }
+                                      >
+                                        Attaquer · {selectedTerritory.name}{' '}
+                                        {extra.length
+                                          ? ' + ' + extra.length
+                                          : ''}
+                                      </button>
+                                    </>
                                   )}
                               </>
                             )}
@@ -1994,6 +2495,12 @@ export default function App() {
                     try {
                       setFileMessage('');
                       await resetWorld(world.id);
+                      setFree(false);
+                      setCapitalId('');
+                      setGroup([]);
+                      setFriend('');
+                      setSupporter('');
+                      setFocusCity(undefined);
                       await loadWorld();
                       setObjective(null);
                       setPolicy('repos');
@@ -2343,11 +2850,7 @@ export default function App() {
                   economies={economies}
                   centroids={empireCentroids}
                   alliances={alliancePairs}
-                  preset={
-                    siegePreset?.castleId === selectedCastleView.castle.id
-                      ? siegePreset
-                      : null
-                  }
+                  preset={null}
                   busy={besiegeBusy}
                   error={besiegeError}
                   feedback={
@@ -2614,32 +3117,6 @@ export default function App() {
                 </div>
               </section>
 
-              {IS_LOCAL_DEMO_MODE && empires.length === 0 ? (
-                <section className="detail-section">
-                  <div className="panel-kicker">SCENARIOS</div>
-                  {SCENARIOS.map((scenario) => (
-                    <div className="local-action" key={scenario.id}>
-                      <strong>
-                        {scenario.title}, {formatYear(scenario.year)}
-                      </strong>
-                      <p className="muted-copy">{scenario.summary}</p>
-                      <button
-                        className="button-primary"
-                        disabled={scenarioBusy}
-                        onClick={() => void startScenario(scenario)}
-                      >
-                        {scenarioBusy ? 'Setting the stage…' : 'Load scenario'}
-                      </button>
-                    </div>
-                  ))}
-                  {scenarioError ? (
-                    <p className="muted-copy map-hint-error" role="alert">
-                      {scenarioError}
-                    </p>
-                  ) : null}
-                </section>
-              ) : null}
-
               {IS_LOCAL_DEMO_MODE &&
               !player &&
               state.activeEmpireIds.length >= 2 ? (
@@ -2693,34 +3170,57 @@ export default function App() {
                   <span className="panel-kicker">SELECT A TERRITORY</span>
                   <span className="section-count">{territories.length}</span>
                 </div>
+                {territories.length > 60 && (
+                  <input
+                    className="text-input"
+                    type="search"
+                    aria-label="Rechercher un district"
+                    placeholder="Rechercher parmi les districts…"
+                    value={searchCity}
+                    onChange={(e) => setSearchCity(e.target.value)}
+                  />
+                )}
                 <ul className="territory-list">
-                  {territories.map((territory) => {
-                    const ownerId = state.ownership[territory.id];
-                    const owner = empires.find(
-                      (empire) => empire.id === ownerId,
-                    );
-                    return (
-                      <li key={territory.id}>
-                        <button
-                          className="territory-row"
-                          aria-pressed={selectedTerritoryId === territory.id}
-                          onClick={() => selectTerritory(territory.id)}
-                        >
-                          <span
-                            className="territory-row-swatch"
-                            style={{
-                              backgroundColor: owner?.color ?? '#777972',
+                  {territories
+                    .filter(
+                      (t) =>
+                        !searchCity ||
+                        t.name
+                          .toLocaleLowerCase()
+                          .includes(searchCity.toLocaleLowerCase()),
+                    )
+                    .slice(0, 60)
+                    .map((territory) => {
+                      const ownerId = state.ownership[territory.id];
+                      const owner = empires.find(
+                        (empire) => empire.id === ownerId,
+                      );
+                      return (
+                        <li key={territory.id}>
+                          <button
+                            className="territory-row"
+                            aria-pressed={selectedTerritoryId === territory.id}
+                            onClick={() => {
+                              setGroup([]);
+                              selectTerritory(territory.id);
+                              setFocusCity(places.get(territory.id)?.center);
                             }}
-                          />
-                          <span className="territory-row-copy">
-                            <strong>{territory.name}</strong>
-                            <small>{owner?.name ?? 'Unclaimed'}</small>
-                          </span>
-                          <span className="territory-row-action">SELECT</span>
-                        </button>
-                      </li>
-                    );
-                  })}
+                          >
+                            <span
+                              className="territory-row-swatch"
+                              style={{
+                                backgroundColor: owner?.color ?? '#777972',
+                              }}
+                            />
+                            <span className="territory-row-copy">
+                              <strong>{territory.name}</strong>
+                              <small>{owner?.name ?? 'Unclaimed'}</small>
+                            </span>
+                            <span className="territory-row-action">SELECT</span>
+                          </button>
+                        </li>
+                      );
+                    })}
                 </ul>
               </section>
             </>
@@ -2807,6 +3307,8 @@ export default function App() {
       />
       {warRoom ? (
         <WarRoom
+          ally={objective?.ally}
+          friendship={objective?.ally ? relation(objective.ally) : 0}
           player={player}
           empires={empires.filter((empire) =>
             state.activeEmpireIds.includes(empire.id),

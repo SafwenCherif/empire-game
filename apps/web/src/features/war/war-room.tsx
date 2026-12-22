@@ -72,6 +72,8 @@ export type WarStart =
   | { mode: 'MARCH'; plan: MarchPlan };
 
 interface WarRoomProps {
+  ally?: string;
+  friendship?: number;
   player?: string;
   /** Empires that exist in the viewed year. */
   empires: readonly Empire[];
@@ -93,6 +95,8 @@ interface WarRoomProps {
 }
 
 export function WarRoom({
+  ally,
+  friendship = 0,
   player,
   empires,
   economies,
@@ -115,7 +119,7 @@ export function WarRoom({
   const [naval, setNaval] = useState(coastal);
   const [parade, setParade] = useState(true);
   const [joined, setJoined] = useState<Record<SideId, string[]>>({
-    A: [],
+    A: ally && initialAttackerId === player && friendship >= 60 ? [ally] : [],
     B: [],
   });
   const [plans, setPlans] = useState<Record<string, ArmyPlan>>({});
@@ -144,6 +148,30 @@ export function WarRoom({
       );
 
     if (!player || player === empireId) return plan;
+    if (empireId === ally) {
+      const supply = economies[empireId]!;
+      const soldiers = Math.max(
+        0,
+        Math.floor(
+          (Math.min(
+            supply.manpower * 0.35,
+            supply.food / 3,
+            supply.treasury / 12,
+          ) *
+            friendship) /
+            100,
+        ),
+      );
+      return {
+        ...plan,
+        king: false,
+        soldiers,
+        cannons: Math.min(
+          Math.floor((supply.cannons * friendship) / 400),
+          soldiers,
+        ),
+      };
+    }
     // Only the expeditionary corps goes abroad. Keep garrisons at home.
     const defending = empireId === leads.B;
     const soldiers = Math.min(
@@ -178,6 +206,7 @@ export function WarRoom({
         const economy = economies[empireId];
         if (!empire || !economy) return [];
         const plan = planOf(empireId);
+        if (empireId === ally && !plan.soldiers) return [];
         const mobilization = toMobilization(
           plan,
           distanceTo(empireId, battlefield),

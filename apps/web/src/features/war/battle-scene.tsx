@@ -131,6 +131,7 @@ export default function BattleScene({
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const [focusId, setFocusId] = useState<number | null>(null);
   const [plates, setPlates] = useState(true);
+  const [riding, ride] = useState(false);
   const [cinema, setCinema] = useState(false);
   const [inset, setInset] = useState(true);
   const [failed, setFailed] = useState<string | null>(null);
@@ -256,6 +257,21 @@ export default function BattleScene({
   const kings = mine.filter((unit) => unit.type === 'KING');
   const kingOf =
     kings.find((king) => king.forceIndex === chosen[0]?.forceIndex) ?? kings[0];
+  const royal = mine.find((u) => u.type === 'KING' && u.forceIndex === 0);
+  const royalId = royal?.id;
+  const mounted = riding && !!royal && !state.result;
+  useEffect(() => {
+    const unit = state.units.find((u) => u.id === royalId);
+    viewRef.current?.ride(mounted && unit ? unit : null);
+    if (mounted && unit) {
+      setCinema(false);
+      setSelected(new Set([unit.id]));
+      setPaused(false);
+      setInset(false);
+      setPlates(false);
+    }
+    if (!mounted && riding) ride(false);
+  }, [mounted, royalId, state, riding]);
   const focus =
     focusId === null
       ? undefined
@@ -416,7 +432,21 @@ export default function BattleScene({
   shortcuts.current = (event) => {
     const key = event.key.toLowerCase();
     const type = CARD_TYPES[Number(key) - 1]?.type;
-    if (key === ' ') setPaused((value) => !value);
+    if (key === 'v' && royal) {
+      if (!event.repeat) ride(!riding);
+    } else if (mounted && royal && key === 'f') {
+      const target = state.units
+        .filter((u) => u.side !== royal.side && u.state === 'ACTIVE')
+        .sort(
+          (a, b) =>
+            Math.hypot(a.x - royal.x, a.y - royal.y) -
+            Math.hypot(b.x - royal.x, b.y - royal.y),
+        )[0];
+      if (target)
+        orderUnits(state, [royal.id], { kind: 'ATTACK', targetId: target.id });
+    } else if (mounted && key === 'escape') {
+      ride(false);
+    } else if (key === ' ') setPaused((value) => !value);
     else if (event.ctrlKey && key === 'a')
       selectWhere((unit) => unit.type !== 'KING');
     else if (type) selectWhere((unit) => unit.type === type, event.shiftKey);
@@ -453,6 +483,7 @@ export default function BattleScene({
     };
     const drop = (): void => held.clear();
     let raf = 0;
+    let moving = false;
     let last = performance.now();
     const glide = (now: number): void => {
       const dt = Math.min(0.05, (now - last) / 1000);
@@ -461,7 +492,34 @@ export default function BattleScene({
         options.some((name) => held.has(name)) ? 1 : 0;
       const right = on('d', 'arrowright') - on('a', 'arrowleft');
       const forward = on('w', 'arrowup') - on('s', 'arrowdown');
-      if (right || forward) viewRef.current?.pan(right, forward, dt);
+      const view = viewRef.current;
+      const king =
+        view && view.rider !== null
+          ? state.units.find((u) => u.id === view.rider && u.state === 'ACTIVE')
+          : null;
+      if (king && view) {
+        const z = on('w', 'z', 'arrowup') - on('s', 'arrowdown');
+        if (right || z) {
+          const s = Math.sin(view.heading),
+            c = Math.cos(view.heading);
+          orderUnits(state, [king.id], {
+            kind: 'MOVE',
+            x: Math.max(
+              1,
+              Math.min(FIELD_WIDTH - 1, king.x + 18 * (z * s - right * c)),
+            ),
+            y: Math.max(
+              1,
+              Math.min(FIELD_HEIGHT - 1, king.y + 18 * (z * c + right * s)),
+            ),
+          });
+          moving = true;
+        } else if (moving) {
+          if (king.order.kind === 'MOVE')
+            orderUnits(state, [king.id], { kind: 'HOLD' });
+          moving = false;
+        }
+      } else if (right || forward) view?.pan(right, forward, dt);
       const turn = on('q') - on('e');
       if (turn) viewRef.current?.turn(turn * dt * 1.5, 0);
       raf = requestAnimationFrame(glide);
@@ -548,6 +606,20 @@ export default function BattleScene({
       </header>
 
       <div className="bt-tools">
+        {mounted && (
+          <span
+            style={{
+              position: 'absolute',
+              top: 74,
+              left: '20%',
+              background: '#152126eb',
+              padding: 7,
+            }}
+          >
+            ♛ Flèches : avancer · Q/E : tourner · F : charger · H : halte · V :
+            quitter
+          </span>
+        )}
         <button onClick={() => setPaused(!paused)} title="Space">
           {paused ? 'Resume' : 'Pause'}
         </button>
@@ -563,6 +635,15 @@ export default function BattleScene({
           ))}
         </div>
         <button
+          aria-pressed={mounted}
+          disabled={!royal || !!state.result}
+          title="V · Vue du roi, flèches pour avancer, Q/E pour tourner, F pour charger"
+          onClick={() => ride(!riding)}
+        >
+          {mounted ? 'Vue tactique · V' : 'Vue du roi · V'}
+        </button>
+        <button
+          disabled={mounted}
           aria-pressed={cinema}
           onClick={() => setCinema(!cinema)}
           title="C"
@@ -576,7 +657,7 @@ export default function BattleScene({
           Labels
         </button>
         <select
-          disabled={locked}
+          disabled={locked || mounted}
           aria-label="You command"
           value={command}
           onChange={(event) => {

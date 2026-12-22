@@ -1701,3 +1701,14 @@ button {
     opacity: 0.5;
   }
 }
+
+.info-panel .local-action label {font-size:11px;color:#adc5b9;line-height:1.5}
+.info-panel .local-action select,.info-panel .local-action input.text-input {display:block;width:100%;font-size:12px;margin-top:4px;max-width:100%}
+.info-panel .local-action summary {cursor:pointer;color:#9ed3b7;font-size:13px;padding:6px 0}
+.info-panel .local-action details[open] {display:flex;flex-direction:column;gap:7px}
+.info-panel .local-action .fact-row {gap:4px;flex-wrap:wrap}
+.info-panel .local-action .button-secondary {white-space:normal;min-height:34px;height:auto}
+.info-panel .local-action h2 {font:23px Georgia;margin:4px 0;color:#f0e8d0}
+.crown-choice {padding:12px;display:grid;gap:8px;background:#352f22;border:1px solid #79633f;color:#f5d69c;font-size:14px}
+.crown-choice p {font-size:13px;line-height:1.5;color:#e5dfd4;margin:0}
+.crown-choice small {color:#cfba96}
