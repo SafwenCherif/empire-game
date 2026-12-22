@@ -15,6 +15,7 @@ function thousands(value: number): string {
 }
 
 interface BattleSummaryProps {
+  locked?: boolean;
   launch: BattleLaunch;
   battle: BattleState;
   busy: boolean;
@@ -24,6 +25,7 @@ interface BattleSummaryProps {
 
 /** The result of a battle that was fought instantly, with no scene. */
 export function BattleSummary({
+  locked,
   launch,
   battle,
   busy,
@@ -90,7 +92,8 @@ export function BattleSummary({
             <div className="siege-actions">
               <button
                 className="button-secondary"
-                disabled={busy}
+                hidden={locked}
+                disabled={busy || locked}
                 onClick={onDiscard}
               >
                 Discard

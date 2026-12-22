@@ -37,6 +37,7 @@ import { SiegeView, type SiegeCamera } from './siege-view.js';
 import './siege.css';
 
 interface SiegeSceneProps {
+  locked?: boolean;
   launch: SiegeLaunch;
   onFinish: (state: SiegeState, calls: ReinforcementCall[]) => void;
   onAbandon: () => void;
@@ -221,6 +222,7 @@ function Meter({
 }
 
 export default function SiegeScene({
+  locked,
   launch,
   onFinish,
   onAbandon,
@@ -981,6 +983,7 @@ export default function SiegeScene({
           <label>
             You command{' '}
             <select
+              disabled={locked}
               value={command}
               onChange={(event) =>
                 setCommand(event.currentTarget.value as Command)
@@ -1018,7 +1021,7 @@ export default function SiegeScene({
               ))}
             </ul>
           </details>
-          <details className="sg-fate">
+          <details hidden={locked} className="sg-fate">
             <summary>Overrule fate</summary>
             <div>
               <button
@@ -1047,6 +1050,7 @@ export default function SiegeScene({
 
       {fieldBattle ? (
         <BattleScene
+          locked={locked}
           launch={fieldBattle}
           initialCommand={
             command === 'B' ? 'B' : command === 'NONE' ? 'NONE' : command

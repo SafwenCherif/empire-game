@@ -13,6 +13,7 @@ import {
   castlesAtYear,
   alliancesAt,
   autoResolveBattle,
+  haversineKm,
   alliesOf,
   campaignDeltas,
   circlePolygon,
@@ -39,6 +40,14 @@ import type {
   SiegeState,
   TerritoryGeometry,
 } from '@empire/domain';
+import {
+  lastCouncil,
+  budget,
+  strategy,
+  population,
+  type Council,
+  type Invasion,
+} from './solo-policy.js';
 const WorldMap = lazy(() => import('./features/map/world-map.tsx'));
 const MarchScene = lazy(() => import('./features/war/march-scene.tsx'));
 // The 3D scenes pull in a large graphics library, so they load when needed.
@@ -292,6 +301,45 @@ export default function App() {
     castleId: string;
     text: string;
   } | null>(null);
+  const [tax, setTax] = useState(20);
+  const [policy, setPolicy] = useState('repos');
+  const [objective, setObjective] = useState<Invasion | null>(null);
+  const mandate = useMemo(
+    () => snapshot && lastCouncil(snapshot.events),
+    [snapshot],
+  );
+  const council = mandate?.metadata.soloV2 as Council | undefined;
+  const player = council?.player;
+  const [backup, setBackup] = useState(() => {
+    try {
+      return !!localStorage.getItem('empire-v2-last');
+    } catch {
+      return false;
+    }
+  });
+  const [backupError, setBackupError] = useState(false);
+  useEffect(() => {
+    if (!snapshot || !mandate || !player) return;
+    const { world, empires, territories, events } = snapshot;
+    try {
+      localStorage.setItem(
+        'empire-v2-last',
+        JSON.stringify({
+          format: 'empire-timeline',
+          version: 1,
+          year: mandate.year,
+          world,
+          empires,
+          territories,
+          events,
+        }),
+      );
+      setBackup(true);
+      setBackupError(false);
+    } catch {
+      setBackupError(true);
+    }
+  }, [snapshot, mandate, player]);
   const simulationEngine = useMemo(
     () => (snapshot ? new SimulationEngine(snapshot) : null),
     [snapshot],
@@ -402,6 +450,11 @@ export default function App() {
       try {
         const world = await fetchWorldSnapshot(DEMO_WORLD_ID, signal);
         setSnapshot(world);
+        const latest = lastCouncil(world.events);
+        if (latest) {
+          setTimelineYear(latest.year);
+          setTax((latest.metadata.soloV2 as Council).tax ?? 20);
+        }
         return true;
       } catch (loadError) {
         if (
@@ -420,7 +473,7 @@ export default function App() {
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [setError, setLoading, setSnapshot],
+    [setError, setLoading, setSnapshot, setTimelineYear],
   );
 
   useEffect(() => {
@@ -530,7 +583,36 @@ export default function App() {
         save?.format !== 'empire-timeline' ||
         save.version !== 1 ||
         !Number.isSafeInteger(save.year) ||
-        !Array.isArray(save.empires)
+        !Array.isArray(save.empires) ||
+        !Array.isArray(save.events) ||
+        save.events.some((event: { metadata?: { soloV2?: Council } }) => {
+          const c = event?.metadata?.soloV2;
+          if (c === undefined) return false;
+          const exists = (id: string) =>
+            save.empires.some((e: { id: string }) => e.id === id);
+          return (
+            !c ||
+            !exists(c.player) ||
+            typeof c.report !== 'string' ||
+            ![10, 20, 30].includes(c.tax) ||
+            !c.people ||
+            !c.people[c.player] ||
+            Object.values(c.people).some(
+              (s) =>
+                ![s.population, s.support, s.fatigue].every(Number.isFinite) ||
+                s.population < 0 ||
+                s.support < 0 ||
+                s.support > 100 ||
+                s.fatigue < 0 ||
+                s.fatigue > 100,
+            ) ||
+            (c.pending !== null &&
+              (!exists(c.pending.attacker) ||
+                !save.territories.some(
+                  (t: { id: string }) => t.id === c.pending?.territory,
+                )))
+          );
+        })
       )
         throw Error('Fichier incompatible.');
       if (
@@ -556,7 +638,14 @@ export default function App() {
       );
       if (!response.ok)
         throw Error('Sauvegarde refusée. Vérifie le fichier et sa version.');
-      setSnapshot(await response.json());
+      const loaded = await response.json();
+      setSnapshot(loaded);
+      setTax(
+        (lastCouncil(loaded.events)?.metadata.soloV2 as Council | undefined)
+          ?.tax ?? 20,
+      );
+      setPolicy('repos');
+      setObjective(null);
       setTimelineYear(save.year);
       setFileMessage('Partie chargée · An ' + save.year);
     } catch (e) {
@@ -686,6 +775,176 @@ export default function App() {
     }
   };
 
+  const active = empires.filter(
+    (e) =>
+      state.activeEmpireIds.includes(e.id) &&
+      Object.values(state.ownership).includes(e.id),
+  );
+  const me = active.find((e) => e.id === player);
+  const foreign = active.filter(
+    (e) =>
+      e.id !== player && !alliancePairs.has([player, e.id].sort().join('|')),
+  );
+  const present = year === mandate?.year && !isPlaying;
+  const pending = council?.pending;
+  const society = player && council ? council.people[player] : undefined;
+  const busy =
+    warBusy || scenarioBusy || fileBusy || besiegeBusy || !!draftGeometry;
+  const finished =
+    !!player && present && (!me || foreign.length === 0 || !society?.support);
+  const canOrder = !!player && present && !finished && !busy && !pending;
+  const startSolo = async (id: string, at = year) => {
+    const solo: Council = {
+      player: id,
+      people: {},
+      pending: null,
+      report:
+        'Votre règne commence. Sélectionnez une province ennemie ou un château sur la carte.',
+      tax: 20,
+    };
+    const source =
+      at === year && snapshot && snapshot.empires.some((e) => e.id === id)
+        ? snapshot
+        : await fetchWorldSnapshot(world.id);
+    const initial = economiesAt(
+      source.events,
+      source.empires.map((e) => e.id),
+      at,
+    );
+    for (const e of source.empires)
+      solo.people[e.id] = population(initial[e.id]!);
+    setPolicy('repos');
+    setTax(20);
+    await postWarEvent(
+      {
+        type: 'CUSTOM',
+        title: 'Début du règne',
+        description: null,
+        actorEmpireId: id,
+        targetEmpireId: null,
+        territoryIds: [],
+        metadata: {
+          soloV2: solo,
+          ...economyDeltaMetadata(
+            Object.fromEntries(source.empires.map((e) => [e.id, {}])),
+          ),
+        },
+      },
+      id,
+      at,
+    );
+  };
+  function fight(inv: Invasion) {
+    const t = territories.find((t) => t.id === inv.territory);
+    if (!t) return;
+    const defender = state.ownership[t.id];
+    if (!defender || defender === inv.attacker) return;
+    setObjective(inv);
+    setWarRoom({
+      attackerId: inv.attacker,
+      defenderId: defender,
+      lock: true,
+      defaultPlace: geometryCentroid(t.geometry),
+      note: 'Enjeu : ' + t.name + ' · Vous commandez uniquement votre empire.',
+    });
+  }
+  const lands = (id: string) =>
+    territories.filter((t) => state.ownership[t.id] === id);
+  const fought = (id: string) =>
+    events.some(
+      (e) =>
+        e.year === year &&
+        (e.metadata.battle || e.metadata.siege) &&
+        [e.actorEmpireId, e.targetEmpireId].includes(id),
+    );
+  const canCampaign = canOrder && !!player && !fought(player);
+  const preview =
+    me && society
+      ? budget(
+          economies[me.id]!,
+          society,
+          tax,
+          policy,
+          fought(me.id),
+          lands(me.id).length,
+          year + 1,
+        )
+      : null;
+  async function govern() {
+    if (
+      !canOrder ||
+      !council ||
+      !me ||
+      year >= world.endYear ||
+      preview?.spent !== preview?.investment
+    )
+      return;
+    const next: Council = {
+      ...council,
+      people: { ...council.people },
+      pending: null,
+      report: '',
+      tax,
+    };
+    const deltas: Record<string, Partial<EmpireEconomy>> = {};
+    const reports: string[] = [];
+    for (const e of active) {
+      const id = e.id,
+        eco = economies[id]!,
+        s = council.people[id] ?? population(eco);
+      const ai = strategy(eco, s, economies[me.id]!, year + 1);
+      const own = id === me.id;
+      const action = own ? policy : ai.policy;
+      const b = budget(
+        eco,
+        s,
+        own ? tax : ai.tax,
+        action,
+        fought(id),
+        lands(id).length,
+        year + 1,
+      );
+      next.people[id] = b.people;
+      deltas[id] = b.delta;
+      if (own)
+        reports.push(
+          'Solde ' +
+            Math.round(b.balance) +
+            ' or · Blé ' +
+            Math.round(b.food) +
+            (b.hunger ? ' · Famine' : '') +
+            (b.debt ? ' · Soldes impayées' : ''),
+        );
+      else if (foreign.includes(e)) {
+        const seat = empireCentroids[id];
+        const distance = (t: (typeof territories)[number]) =>
+          seat ? haversineKm(seat, geometryCentroid(t.geometry) ?? seat) : 0;
+        const goal = lands(me.id).sort((a, b) => distance(a) - distance(b))[0];
+        if (ai.attack && goal && !next.pending && !fought(id)) {
+          next.pending = { attacker: id, territory: goal.id };
+          reports.push(e.name + ' attaque ' + goal.name + ' !');
+        } else
+          reports.push(
+            e.name + ' · ' + (b.spent ? action : 'reconstitution des réserves'),
+          );
+      }
+    }
+    next.report = reports.join(' · ');
+    const ok = await postWarEvent(
+      {
+        type: 'CUSTOM',
+        title: 'Conseil de l’an ' + (year + 1),
+        description: next.report,
+        actorEmpireId: me.id,
+        targetEmpireId: null,
+        territoryIds: [],
+        metadata: { soloV2: next, ...economyDeltaMetadata(deltas) },
+      },
+      me.id,
+      year + 1,
+    );
+    if (ok && next.pending) fight(next.pending);
+  }
   const saveEconomy = (
     empire: { id: string; name: string },
     values: EmpireEconomy,
@@ -749,9 +1008,18 @@ export default function App() {
     const winner =
       result.winner === 'DRAW' ? null : result.winner === 'A' ? leadA : leadB;
     const loser = winner === leadA ? leadB : leadA;
+    const stake =
+      council && objective && objective.attacker === leadA.empireId
+        ? territories.find(
+            (t) =>
+              t.id === objective.territory &&
+              state.ownership[t.id] === leadB.empireId,
+          )
+        : undefined;
+    const gain = stake && result.winner === 'A';
     const ok = await postWarEvent(
       {
-        type: 'CUSTOM',
+        type: gain ? 'CONQUEST' : 'CUSTOM',
         title: winner
           ? `${winner.name} defeats ${loser.name} in the field`
           : `${leadA.name} and ${leadB.name} fight an indecisive battle`,
@@ -760,8 +1028,23 @@ export default function App() {
           .join(', ')}.`,
         actorEmpireId: (winner ?? leadA).empireId,
         targetEmpireId: (winner ? loser : leadB).empireId,
-        territoryIds: [],
+        territoryIds: gain && stake ? [stake.id] : [],
         metadata: {
+          ...(gain ? { result: 'VICTORY' } : {}),
+          ...(council && stake
+            ? {
+                soloV2: {
+                  ...council,
+                  pending: null,
+                  report:
+                    stake.name +
+                    ' · ' +
+                    (gain
+                      ? leadA.name + ' prend la province.'
+                      : 'La défense tient.'),
+                },
+              }
+            : {}),
           battle: {
             winner: result.winner,
             reason: result.reason,
@@ -788,6 +1071,7 @@ export default function App() {
     if (ok) {
       setBattleLaunch(null);
       setInstantBattle(null);
+      setObjective(null);
       await afterBattle(battle);
     }
   };
@@ -909,14 +1193,19 @@ export default function App() {
     setDrawRequest((value) => value + 1);
   };
 
-  const startScenario = async (scenario: Scenario): Promise<void> => {
+  const startScenario = async (
+    scenario: Scenario,
+    side?: string,
+  ): Promise<void> => {
     if (!IS_LOCAL_DEMO_MODE) return;
     setScenarioBusy(true);
     setScenarioError(null);
     try {
       const { empireIds } = await loadScenario(world.id, scenario);
       const attackerId = empireIds[scenario.focus.besiegerEmpire];
-      if (attackerId) {
+      if (side && empireIds[side])
+        await startSolo(empireIds[side]!, scenario.year);
+      if (attackerId && (!side || attackerId === empireIds[side])) {
         scenarioPresetRef.current = {
           castleId: scenario.focus.castleId,
           attackerId,
@@ -1317,7 +1606,12 @@ export default function App() {
                 : 'Public read-only demo world.'
             }
           >
-            <span /> {IS_LOCAL_DEMO_MODE ? 'LOCAL DEMO' : 'DEMO WORLD'}
+            <span />{' '}
+            {player
+              ? 'V2 · SOLO'
+              : IS_LOCAL_DEMO_MODE
+                ? 'V2 · LIBRE'
+                : 'DEMO WORLD'}
           </span>
           <span className="year-badge">{formatYear(year)}</span>
         </div>
@@ -1347,7 +1641,9 @@ export default function App() {
               onSelectCastle={selectCastle}
               selectedTerritoryId={selectedTerritoryId}
               focusedEmpireId={selectedEmpireId}
-              canDraw={IS_LOCAL_DEMO_MODE && world.status === 'ACTIVE'}
+              canDraw={
+                !player && IS_LOCAL_DEMO_MODE && world.status === 'ACTIVE'
+              }
               onSelectTerritory={selectTerritory}
               onDrawComplete={(geometry) => {
                 let clipped: TerritoryGeometry | null;
@@ -1422,7 +1718,9 @@ export default function App() {
               </span>
             ) : (
               <>
-                Select territory <span>·</span> Draw land and found empires
+                {player
+                  ? 'Sélectionnez une province ennemie ou un château pour attaquer.'
+                  : 'Select territory · Draw land and found empires'}
               </>
             )}
           </div>
@@ -1431,6 +1729,283 @@ export default function App() {
         <aside className="info-panel" aria-label="World information">
           {IS_LOCAL_DEMO_MODE && (
             <section className="detail-section">
+              {!player && !empires.length && (
+                <div className="local-action">
+                  <div className="panel-kicker">SOLO · CONSTANTINOPLE 1453</div>
+                  <p className="muted-copy">
+                    Choisis ton empire. L’ordinateur gouverne l’autre sur la
+                    même carte.
+                  </p>
+                  {SCENARIOS[0]!.empires.map((e) => (
+                    <button
+                      className="button-primary"
+                      key={e.key}
+                      disabled={busy || isPlaying}
+                      onClick={() => void startScenario(SCENARIOS[0]!, e.key)}
+                    >
+                      {e.key === 'ottoman'
+                        ? 'Empire ottoman · conquête'
+                        : 'Byzance · défense difficile'}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {!player && active.length >= 2 && (
+                <details className="local-action">
+                  <summary>Jouer en solo dans ce monde</summary>
+                  {active.map((e) => (
+                    <button
+                      key={e.id}
+                      disabled={
+                        busy || isPlaying || events.some((v) => v.year > year)
+                      }
+                      className="button-secondary"
+                      onClick={() => void startSolo(e.id)}
+                    >
+                      {e.name}
+                    </button>
+                  ))}
+                  <p className="muted-copy">
+                    Positionne la chronologie après le dernier événement avant
+                    de choisir.
+                  </p>
+                </details>
+              )}
+              {player && council && mandate && (
+                <div className="local-action">
+                  <div className="panel-kicker">
+                    CONSEIL · {empires.find((e) => e.id === player)?.name}
+                  </div>
+                  {!present ? (
+                    <button
+                      className="button-primary"
+                      onClick={() => {
+                        if (isPlaying) togglePlayback();
+                        setTimelineYear(mandate.year);
+                      }}
+                    >
+                      Revenir au règne · {mandate.year}
+                    </button>
+                  ) : (
+                    <>
+                      <p className="muted-copy" role="status">
+                        {council.report}
+                      </p>
+                      {finished ? (
+                        <strong>
+                          {me && society?.support ? 'Victoire' : 'Défaite'}
+                        </strong>
+                      ) : (
+                        me &&
+                        society &&
+                        preview && (
+                          <>
+                            <div className="fact-row">
+                              <span>Trésor / blé</span>
+                              <strong>
+                                {Math.round(economies[player]!.treasury)} /{' '}
+                                {Math.round(economies[player]!.food)}
+                              </strong>
+                            </div>
+                            <div className="fact-row">
+                              <span>Civils / mobilisables</span>
+                              <strong>
+                                {society.population} k /{' '}
+                                {Math.round(economies[player]!.manpower)} k
+                              </strong>
+                            </div>
+                            <div className="fact-row">
+                              <span>Soutien / fatigue</span>
+                              <strong>
+                                {Math.round(society.support)} % /{' '}
+                                {society.fatigue} %
+                              </strong>
+                            </div>
+                            {pending ? (
+                              <>
+                                <button
+                                  className="button-primary"
+                                  disabled={busy}
+                                  onClick={() => fight(pending)}
+                                >
+                                  Défendre la province
+                                </button>
+                                <button
+                                  className="button-secondary"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    if (
+                                      confirm('Céder la province sans combat ?')
+                                    )
+                                      void postWarEvent({
+                                        type: 'CONQUEST',
+                                        title: 'Retraite',
+                                        description: null,
+                                        actorEmpireId: pending.attacker,
+                                        targetEmpireId: player,
+                                        territoryIds: [pending.territory],
+                                        metadata: {
+                                          result: 'VICTORY',
+                                          soloV2: {
+                                            ...council,
+                                            pending: null,
+                                            report: 'Province cédée.',
+                                          },
+                                        },
+                                      });
+                                  }}
+                                >
+                                  Se retirer
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <details>
+                                  <summary>Règles du règne</summary>
+                                  <p className="muted-copy">
+                                    Sélectionne une province ennemie pour
+                                    attaquer, ou un château pour lancer un
+                                    siège. Une campagne par an. L’impôt élevé
+                                    réduit le soutien. La guerre fatigue la
+                                    population. Les pénuries et les soldes
+                                    impayées réduisent les effectifs. Garde au
+                                    moins une province et du soutien. Conquiers
+                                    les terres rivales pour gagner.
+                                  </p>
+                                </details>
+                                <label>
+                                  Impôts
+                                  <select
+                                    value={tax}
+                                    onChange={(e) => setTax(+e.target.value)}
+                                  >
+                                    {[10, 20, 30].map((t) => (
+                                      <option key={t} value={t}>
+                                        {t} %
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                                <label>
+                                  Budget
+                                  <select
+                                    value={policy}
+                                    onChange={(e) => setPolicy(e.target.value)}
+                                  >
+                                    <option value="repos">Épargner</option>
+                                    <option value="aide">Aide civile</option>
+                                    <option value="fermes">Agriculture</option>
+                                    <option value="armée">
+                                      Recrutement et canons
+                                    </option>
+                                  </select>
+                                </label>
+                                {!canCampaign && !busy && (
+                                  <p className="muted-copy">
+                                    Armée en récupération jusqu’à la prochaine
+                                    année.
+                                  </p>
+                                )}
+                                <p className="muted-copy">
+                                  Prévision · {Math.round(preview.balance)} or /{' '}
+                                  {Math.round(preview.food)} blé.{' '}
+                                  {preview.investment > 0
+                                    ? 'Coût du programme : ' +
+                                      preview.investment +
+                                      ' or.'
+                                    : ''}{' '}
+                                  {preview.hunger ? 'Risque de famine.' : ''}{' '}
+                                  {preview.debt ? 'Soldes impayées.' : ''}
+                                </p>
+                                <button
+                                  className="button-primary"
+                                  disabled={
+                                    !canOrder ||
+                                    year >= world.endYear ||
+                                    preview.spent !== preview.investment
+                                  }
+                                  onClick={() => void govern()}
+                                >
+                                  {year >= world.endYear
+                                    ? 'Fin de la chronologie'
+                                    : 'Fin d’année · ' + (year + 1)}
+                                </button>
+                                {selectedTerritory &&
+                                  foreign.some(
+                                    (e) => e.id === selectedOwnerId,
+                                  ) && (
+                                    <button
+                                      className="button-secondary"
+                                      disabled={!canCampaign}
+                                      onClick={() =>
+                                        fight({
+                                          attacker: player,
+                                          territory: selectedTerritory.id,
+                                        })
+                                      }
+                                    >
+                                      Attaquer · {selectedTerritory.name}
+                                    </button>
+                                  )}
+                              </>
+                            )}
+                          </>
+                        )
+                      )}
+                    </>
+                  )}
+                  {warError && <p role="alert">{warError}</p>}
+                </div>
+              )}
+              {player && (
+                <p className="muted-copy">
+                  {backupError
+                    ? 'Stockage plein. Exporte en JSON.'
+                    : 'Sauvegarde automatique après chaque événement.'}
+                </p>
+              )}
+              {!player && backup && (
+                <button
+                  className="button-secondary"
+                  disabled={busy}
+                  onClick={() =>
+                    void importGame(
+                      new File(
+                        [localStorage.getItem('empire-v2-last') ?? ''],
+                        'reprise.json',
+                      ),
+                    )
+                  }
+                >
+                  Reprendre le dernier règne
+                </button>
+              )}
+              {player && (
+                <button
+                  className="button-secondary"
+                  disabled={busy}
+                  onClick={async () => {
+                    if (
+                      !confirm(
+                        'Revenir au monde vide ? Exporte ton règne en JSON avant de commencer une nouvelle partie.',
+                      )
+                    )
+                      return;
+                    try {
+                      setFileMessage('');
+                      await resetWorld(world.id);
+                      await loadWorld();
+                      setObjective(null);
+                      setPolicy('repos');
+                      setTax(20);
+                    } catch {
+                      setFileMessage('Réinitialisation impossible.');
+                    }
+                  }}
+                >
+                  Nouvelle partie
+                </button>
+              )}
               <div className="panel-kicker">PARTIE · JSON</div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button
@@ -1753,8 +2328,12 @@ export default function App() {
                 </div>
               ) : null}
               <div className="panel-divider" />
-              {IS_LOCAL_DEMO_MODE ? (
+              {IS_LOCAL_DEMO_MODE &&
+              (!player ||
+                (canCampaign &&
+                  selectedCastleView.control.empireId !== player)) ? (
                 <SiegeSetupPanel
+                  player={player}
                   castle={selectedCastleView.castle}
                   year={year}
                   holderId={selectedCastleView.control.empireId}
@@ -1835,7 +2414,7 @@ export default function App() {
                 <strong>{formatYear(year)}</strong>
               </div>
               <div className="panel-divider" />
-              {IS_LOCAL_DEMO_MODE ? (
+              {IS_LOCAL_DEMO_MODE && !player ? (
                 <div className="local-action">
                   <div className="panel-kicker">
                     LOCAL DEMO / {selectedOwner ? 'CONQUEST' : 'CLAIM'}
@@ -1973,7 +2552,7 @@ export default function App() {
                   {state.empireStatistics[selectedEmpire.id]?.conquests ?? 0}
                 </strong>
               </div>
-              {IS_LOCAL_DEMO_MODE && economies[selectedEmpire.id] ? (
+              {IS_LOCAL_DEMO_MODE && !player && economies[selectedEmpire.id] ? (
                 <EmpireWarPanel
                   empire={selectedEmpire}
                   economy={economies[selectedEmpire.id]!}
@@ -2061,7 +2640,9 @@ export default function App() {
                 </section>
               ) : null}
 
-              {IS_LOCAL_DEMO_MODE && state.activeEmpireIds.length >= 2 ? (
+              {IS_LOCAL_DEMO_MODE &&
+              !player &&
+              state.activeEmpireIds.length >= 2 ? (
                 <section className="detail-section">
                   <div className="panel-kicker">WAR ROOM</div>
                   <p className="muted-copy">
@@ -2201,15 +2782,32 @@ export default function App() {
         isPlaying={isPlaying}
         playbackSpeed={playbackSpeed}
         onYearChange={setTimelineYear}
-        onTogglePlayback={togglePlayback}
+        onTogglePlayback={
+          player && present
+            ? () => {
+                if (pending) fight(pending);
+                else if (canOrder && preview?.spent === preview?.investment)
+                  void govern();
+              }
+            : togglePlayback
+        }
         onStepBackward={stepBackward}
-        onStepForward={advanceYear}
+        onStepForward={
+          player && present
+            ? () => {
+                if (pending) fight(pending);
+                else if (canOrder && preview?.spent === preview?.investment)
+                  void govern();
+              }
+            : advanceYear
+        }
         onJumpToStart={() => setTimelineYear(world.startYear)}
         onJumpToEnd={() => setTimelineYear(world.endYear)}
         onPlaybackSpeedChange={setPlaybackSpeed}
       />
       {warRoom ? (
         <WarRoom
+          player={player}
           empires={empires.filter((empire) =>
             state.activeEmpireIds.includes(empire.id),
           )}
@@ -2281,6 +2879,7 @@ export default function App() {
       ) : null}
       {instantBattle ? (
         <BattleSummary
+          locked={!!player}
           launch={instantBattle.launch}
           battle={instantBattle.battle}
           busy={warBusy}
@@ -2318,6 +2917,15 @@ export default function App() {
       {battleLaunch ? (
         <Suspense fallback={<SceneLoading />}>
           <BattleScene
+            locked={!!player}
+            initialCommand={
+              player &&
+              battleLaunch.participants.some(
+                (p) => p.side === 'B' && p.empireId === player,
+              )
+                ? 'B'
+                : 'A'
+            }
             launch={battleLaunch}
             onDiscard={() => {
               setBattleLaunch(null);
@@ -2330,6 +2938,7 @@ export default function App() {
       {siegeLaunch ? (
         <Suspense fallback={<SceneLoading />}>
           <SiegeScene
+            locked={!!player}
             launch={siegeLaunch}
             onAbandon={() => setSiegeLaunch(null)}
             onFinish={(finished, calls) =>

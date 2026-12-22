@@ -1,5 +1,31 @@
 # Empire Timeline
 
+## V2 · Solo sur la carte de la V1
+
+Cette branche ajoute le jeu solo à la démo locale. Après npm ci, lancer
+`npm run build -w @empire/domain`, copier .env.local.example dans .env.local,
+puis lancer les deux services indiqués ci-dessous. Garder VITE_FRESH_START=false.
+Dans cette copie locale les ports configurés sont 5189 pour Vite et 3019 pour
+l’API. Lancer le client avec `npm run dev -w @empire/web -- --host localhost --port 5189`.
+
+Choisir Byzance ou les Ottomans dans le panneau de droite. Pour un monde
+personnalisé, créer deux empires dans le bac à sable puis choisir son camp
+à la dernière date de l’historique. Le mode libre reste disponible tant
+qu’aucun camp n’est choisi.
+
+Chaque fin d’année applique les impôts, l’entretien, les récoltes et le
+programme budgétaire. Les rivaux décident de leur politique et une offensive
+peut viser la province la plus proche. Le joueur peut lancer une campagne
+en sélectionnant un territoire adverse ou un château. Enregistrer la bataille
+pour inscrire les pertes et la conquête dans le monde. Une attaque en attente
+doit être résolue ou la province cédée avant l’année suivante.
+
+La reprise locale conserve le dernier règne sur ce navigateur après chaque
+événement enregistré. Sauvegarder en JSON avant de changer de partie ou de
+navigateur. Les combats en cours ne sont pas sérialisés. Limite de 16 Mo par
+fichier. Les sauvegardes du bac à sable utilisent le même format.
+
+
 An event-driven world-building sandbox: players define a world and its territories, create historical events, and replay how ownership changes over time.
 
 ## Quick local demo (no Docker, database, or cloud account)

@@ -30,6 +30,7 @@ import './battle.css';
 type Command = 'A' | 'B' | 'BOTH' | 'NONE';
 
 interface BattleSceneProps {
+  locked?: boolean;
   launch: BattleLaunch;
   /** Which side(s) you command at the start (default: the attackers). */
   initialCommand?: Command;
@@ -105,6 +106,7 @@ const average = (
 };
 
 export default function BattleScene({
+  locked,
   launch,
   initialCommand = 'A',
   recordLabel = 'Record the battle',
@@ -574,6 +576,7 @@ export default function BattleScene({
           Labels
         </button>
         <select
+          disabled={locked}
           aria-label="You command"
           value={command}
           onChange={(event) => {
@@ -872,7 +875,7 @@ export default function BattleScene({
           </p>
         )}
         <div className="bt-leave">
-          <details>
+          <details hidden={locked}>
             <summary>Overrule fate</summary>
             <button
               disabled={!!result}
@@ -887,7 +890,9 @@ export default function BattleScene({
               Defenders win
             </button>
           </details>
-          <button onClick={onDiscard}>Leave battle</button>
+          <button disabled={locked && !!result} onClick={onDiscard}>
+            Leave battle
+          </button>
         </div>
       </footer>
 
@@ -950,7 +955,9 @@ export default function BattleScene({
             </tbody>
           </table>
           <div>
-            <button onClick={onDiscard}>{discardLabel}</button>
+            <button disabled={locked} onClick={onDiscard}>
+              {discardLabel}
+            </button>
             <button className="bt-go" onClick={() => onRecord(state)}>
               {recordLabel}
             </button>
