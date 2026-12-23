@@ -51,6 +51,10 @@ export interface SiegeLink {
   onReinforce: () => void;
   /** Something on the map that waits for an answer, if anything does. */
   notice: string | null;
+  /** The side the player commands here. */
+  side: 'A' | 'B';
+  /** What the besieging staff orders when the player holds the castle. */
+  enemyOrder: (defender: DefenderAction) => AttackerAction;
 }
 
 interface SiegeSceneProps {
@@ -87,6 +91,10 @@ interface View {
     arrivesRound: number;
   }[];
   relief: number | null;
+  /** Guns on the walls that still have powder to fire. */
+  wallGuns: number;
+  garrisonDead: number;
+  attackerDead: number;
 }
 
 function snapshot(state: SiegeState): View {
@@ -115,6 +123,9 @@ function snapshot(state: SiegeState): View {
       arrivesRound: entry.arrivesRound,
     })),
     relief: state.reliefArrivesRound,
+    wallGuns: state.garrisonPowder === 0 ? 0 : state.garrisonCannons,
+    garrisonDead: state.garrisonDead,
+    attackerDead: state.attackerDead,
   };
 }
 
@@ -139,6 +150,38 @@ const CAMERAS: { id: SiegeCamera; label: string }[] = [
   { id: 'TOWN', label: 'Town' },
   { id: 'CAMP', label: 'Camp' },
 ];
+
+/** One week of the siege, for the strip along the top. */
+interface Week {
+  round: number;
+  wall: number;
+  /** Points of the wall gained or lost during the week. */
+  change: number;
+  attackers: number;
+  defenders: number;
+  storm: SiegeRoundReport['assault'];
+}
+
+/**
+ * How much resistance is left in the castle, 0-100: its wall, its men and the
+ * stores that keep them going. The weakest of the three counts double.
+ */
+function holdingPower(state: SiegeState): number {
+  const stores = Math.max(
+    0,
+    Math.min(state.garrisonFood, state.garrisonWater) / 8,
+  );
+  const parts = [
+    state.wall / 100,
+    state.garrisonMen / Math.max(1, state.garrisonStartMen + state.reliefUsed),
+    Math.min(1, stores),
+    state.garrisonMorale / 80,
+  ].map((part) => Math.max(0, Math.min(1, part)));
+  const sum = parts.reduce((all, part) => all + part, 0);
+  return Math.round(((sum + Math.min(...parts)) / (parts.length + 1)) * 100);
+}
+
+const men = (value: number): string => Math.round(value).toLocaleString('en');
 
 interface OrderText {
   label: string;
@@ -255,7 +298,7 @@ export default function SiegeScene({
   const [view, setView] = useState<View>(() => snapshot(state));
   const [report, setReport] = useState<SiegeRoundReport | null>(null);
   const [busy, setBusy] = useState(false);
-  const [command, setCommand] = useState<Command>('A');
+  const [command, setCommand] = useState<Command>(campaign?.side ?? 'A');
   const [defChoice, setDefChoice] = useState<DefenderAction>('FIGHT');
   const [aiDefender, setAiDefender] = useState<DefenderAction>(() =>
     chooseDefenderAction(state),
@@ -275,6 +318,7 @@ export default function SiegeScene({
   const [camera, setCamera] = useState<SiegeCamera>('FIELD');
   const [follow, setFollow] = useState(!quick);
   const [closeUps, setCloseUps] = useState(true);
+  const [weeks, setWeeks] = useState<Week[]>([]);
   const [labels, setLabels] = useState({ main: '', inset: '' });
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewRef = useRef<SiegeView | null>(null);
@@ -384,6 +428,7 @@ export default function SiegeScene({
   ): void => {
     if (busy || state.outcome) return;
     const before = Math.max(1, state.attackerMen);
+    const wallBefore = state.wall;
     const result = campaign
       ? campaign.play(attackerAction, defenderAction)
       : playRound(state, attackerAction, defenderAction);
@@ -392,6 +437,17 @@ export default function SiegeScene({
       return;
     }
     setReport(result);
+    setWeeks((list) => [
+      ...list.slice(-19),
+      {
+        round: result.round,
+        wall: Math.round(state.wall),
+        change: Math.round(state.wall) - Math.round(wallBefore),
+        attackers: result.attackerLosses,
+        defenders: result.garrisonLosses,
+        storm: result.assault,
+      },
+    ]);
     setBusy(true);
     setReinforceOpen(false);
     const scene = viewRef.current;
@@ -431,11 +487,21 @@ export default function SiegeScene({
       setDefChoice(action);
       return;
     }
-    act(chooseAttackerAction(state, action), action);
+    act(besiegers(action), action);
   };
+  const besiegers = (defender: DefenderAction): AttackerAction =>
+    campaign && !attackerHuman
+      ? campaign.enemyOrder(defender)
+      : chooseAttackerAction(state, defender);
   const playAiWeek = (): void => {
-    const defender = defenderHuman ? defChoice : aiDefender;
-    act(chooseAttackerAction(state, defender), defender);
+    // Left to itself, the garrison follows its own officers.
+    const defender =
+      defenderHuman && !campaign
+        ? defChoice
+        : defenderHuman
+          ? chooseDefenderAction(state)
+          : aiDefender;
+    act(besiegers(defender), defender);
   };
 
   // "Let the siege run": the besieging staff plays each week while it is on.
@@ -616,13 +682,12 @@ export default function SiegeScene({
   useEffect(() => {
     viewRef.current?.set({
       wall: view.wall,
-      garrison: view.garrisonMen / Math.max(1, state.garrisonStartMen),
-      army: Math.min(
-        1.4,
-        view.attackerMen / Math.max(1, state.attackerStartMen),
-      ),
+      garrisonMen: view.garrisonMen,
+      armyMen: view.attackerMen,
       citizens: view.citizens / Math.max(1, state.citizensStart),
       cannons: view.cannons,
+      wallGuns: view.wallGuns,
+      week: view.round,
       weather: view.weather,
       whiteFlag: flagShowsWhite,
       captured: captured && !busy,
@@ -647,6 +712,7 @@ export default function SiegeScene({
 
   // While a scene plays, the orders step aside for the picture.
   const filming = busy && pace > 0 && follow;
+  const attacking = command !== 'B';
 
   const order = (
     key: string,
@@ -731,6 +797,41 @@ export default function SiegeScene({
         </div>
       </header>
 
+      {view.outcome || filming ? null : (
+        <section className="sg-progress" aria-label="Progress of the siege">
+          <div>
+            <span>Castle’s remaining strength</span>
+            <b>{holdingPower(state)}%</b>
+            <div className="sg-bar sg-holding">
+              <i style={{ width: `${holdingPower(state)}%` }} />
+            </div>
+          </div>
+          <p>
+            {chance > 0
+              ? `A storm now would carry the walls ${chance}% of the time.`
+              : 'A storm now would fail.'}
+          </p>
+          {weeks.length > 0 ? (
+            <ol aria-label="The last weeks">
+              {weeks.map((week) => (
+                <li
+                  key={week.round}
+                  className={
+                    week.storm
+                      ? 'sg-week-storm'
+                      : week.round === view.round
+                        ? 'sg-week-now'
+                        : undefined
+                  }
+                  title={`Week ${week.round}: wall ${week.wall}%, besiegers lost ${men(week.attackers)}, garrison lost ${men(week.defenders)}`}
+                >
+                  <i style={{ height: `${Math.max(4, week.wall)}%` }} />
+                </li>
+              ))}
+            </ol>
+          ) : null}
+        </section>
+      )}
       {labels.main ? (
         <p className="sg-shot" key={labels.main}>
           {labels.main}
@@ -754,7 +855,7 @@ export default function SiegeScene({
           tone="stone"
         />
         <Meter
-          label={`Garrison, ${(view.garrisonMen / 1000).toFixed(1)}k men`}
+          label={`Garrison, ${men(view.garrisonMen)} men`}
           value={view.garrisonMorale}
           text={`morale ${view.garrisonMorale}`}
           tone="spirit"
@@ -779,6 +880,12 @@ export default function SiegeScene({
           text={`${Math.max(0, Math.round(view.garrisonWater))} weeks`}
           tone="water"
         />
+        <p className="sg-lost">
+          Lost so far: <b>{men(view.garrisonDead)}</b>
+          {state.garrisonCannons > 0
+            ? `. ${view.wallGuns > 0 ? `${state.garrisonCannons} ${state.garrisonCannons === 1 ? 'cannon' : 'cannons'} on the walls` : 'The guns on the walls are silent'}`
+            : ''}
+        </p>
         {view.relief !== null ? (
           <p>A relief army arrives in week {view.relief}.</p>
         ) : null}
@@ -790,7 +897,7 @@ export default function SiegeScene({
           {attackerName}
         </h3>
         <Meter
-          label={`Army, ${(view.attackerMen / 1000).toFixed(1)}k men`}
+          label={`Army, ${men(view.attackerMen)} men`}
           value={view.attackerMorale}
           text={`morale ${view.attackerMorale}`}
           tone="spirit"
@@ -814,6 +921,9 @@ export default function SiegeScene({
           text={`${Math.max(0, Math.round(view.supply))} weeks`}
           tone="food"
         />
+        <p className="sg-lost">
+          Lost so far: <b>{men(view.attackerDead)}</b>
+        </p>
         {view.pending.map((entry, index) => (
           <p key={index}>
             {entry.name}: {Math.round(entry.soldiers)}k men and {entry.cannons}{' '}
@@ -838,14 +948,14 @@ export default function SiegeScene({
               {outcomes.map((entry) => (
                 <tr key={entry.empireId + entry.startMen}>
                   <th scope="row">{entry.name}</th>
-                  <td>{(entry.deadMen / 1000).toFixed(1)}k dead</td>
+                  <td>{men(entry.deadMen)} dead</td>
                   <td>{entry.cannonsLost} guns lost</td>
                 </tr>
               ))}
               <tr>
                 <th scope="row">{defenderName}</th>
-                <td>{(state.garrisonDead / 1000).toFixed(1)}k dead</td>
-                <td>{(state.citizensDead / 1000).toFixed(1)}k townsfolk</td>
+                <td>{men(state.garrisonDead)} dead</td>
+                <td>{men(state.citizensDead)} townsfolk</td>
               </tr>
             </tbody>
           </table>
@@ -948,6 +1058,23 @@ export default function SiegeScene({
       <footer className="sg-bottom" ref={footerRef}>
         <div className="sg-story">
           <p aria-live="polite">{narration}</p>
+          {report && !busy ? (
+            <ul className="sg-result" aria-label="Result of the week">
+              <li>
+                Wall{' '}
+                <b>
+                  {(weeks.at(-1)?.change ?? 0) >= 0 ? '+' : '−'}
+                  {Math.abs(weeks.at(-1)?.change ?? 0)}%
+                </b>
+              </li>
+              <li>
+                Besiegers <b>−{men(report.attackerLosses)}</b>
+              </li>
+              <li>
+                Garrison <b>−{men(report.garrisonLosses)}</b>
+              </li>
+            </ul>
+          ) : null}
           {busy && pace > 0 ? (
             <button onClick={() => running.current?.finish()}>
               Skip this week
@@ -1022,10 +1149,9 @@ export default function SiegeScene({
         ) : null}
 
         <div className="sg-foot">
-          <label>
+          <label hidden={!!campaign}>
             You command{' '}
             <select
-              disabled={!!campaign}
               value={command}
               onChange={(event) =>
                 setCommand(event.currentTarget.value as Command)
@@ -1041,7 +1167,7 @@ export default function SiegeScene({
             aria-pressed={auto}
             disabled={!!view.outcome}
             onClick={() => setAuto(!auto)}
-            title="The besieging staff plays the weeks on its own until you stop it."
+            title="The officers play the weeks on their own until you stop them."
           >
             {auto ? 'Stop and take command' : 'Let the siege run'}
           </button>
@@ -1052,6 +1178,13 @@ export default function SiegeScene({
           ) : null}
           {attackerHuman && defenderHuman ? (
             <span>Pick the garrison’s move, then the besiegers’ order.</span>
+          ) : null}
+          {campaign ? (
+            <span>
+              {attacking
+                ? 'Each order takes a week, for the whole world.'
+                : 'You command the garrison. Each order takes a week.'}
+            </span>
           ) : null}
           <details className="sg-log">
             <summary>Chronicle</summary>

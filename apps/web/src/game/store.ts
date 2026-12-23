@@ -7,8 +7,10 @@ import {
   WORLD_RULES,
   writeSave,
   type GameState,
+  type MusterGoal,
   type NewGame,
   type Outcome,
+  type Post,
 } from '@empire/domain';
 import { DISTRICTS } from './world.js';
 
@@ -36,8 +38,19 @@ export type Dialog =
       /** The army to suggest first. */
       armyId?: string;
     }
-  | { kind: 'REINFORCE'; armyId: string }
-  | { kind: 'GARRISON'; provinceId: string; castleId: string | null }
+  /** The one window that moves soldiers and cannons between any places. */
+  | {
+      kind: 'MOBILISE';
+      goal: MusterGoal;
+      /** Forces to have picked already when the window opens. */
+      from?: Post[];
+      /** The enemy army this is a defence against. */
+      threatId?: string;
+    }
+  | { kind: 'SPLIT'; armyId: string }
+  | { kind: 'GARRISONS' }
+  /** Leading the garrison of a last castle out into the field. */
+  | { kind: 'SALLY'; castleId: string }
   | { kind: 'HELP' }
   | { kind: 'MENU' };
 /** A 3D scene that covers the map while it plays. */

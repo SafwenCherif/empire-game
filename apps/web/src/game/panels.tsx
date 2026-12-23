@@ -6,6 +6,8 @@ import {
   areAlliedRealms,
   armiesOf,
   armsLimit,
+  armyCannons,
+  armySoldiers,
   breakAlliance,
   buy,
   canAttack,
@@ -14,13 +16,18 @@ import {
   envoyCost,
   formatDate,
   giftEffect,
+  haltArmy,
   hostileCastles,
+  judgeArmy,
   livingRealms,
   militaryOf,
+  onTheRoad,
   pauseLeft,
   PEACE_TEXT,
   planMonth,
   populationOf,
+  postKey,
+  postsOf,
   powerOf,
   proposePeace,
   provincesOf,
@@ -36,12 +43,14 @@ import {
   scoutDefence,
   sendEnvoy,
   sendGift,
+  sendHome,
   setBudget,
   setFocus,
   setTaxes,
   shiftBudget,
   supportOffer,
   tributeOf,
+  wantedGarrison,
   warBetween,
   wealthOf,
   WORLD_RULES,
@@ -49,12 +58,14 @@ import {
   type GameState,
   type LogTone,
   type MilitaryFocus,
+  type MonthLedger,
   type PeaceTerms,
   type Purchase,
   type Realm,
   type War,
 } from '@empire/domain';
-import { ArmyLine, RealmLink } from './inspector.js';
+import { ArmyLine, CapitalView, RealmLink } from './inspector.js';
+import { missionText } from './map-tip.js';
 import { act, ui, useGame, useStore, type PanelId } from './store.js';
 import {
   Choice,
@@ -295,6 +306,7 @@ function Economy() {
   const { income, allocated, spent } = ledger;
   const military =
     spent.upkeep +
+    spent.war +
     spent.recruits +
     spent.cannons +
     spent.equipment +
@@ -390,6 +402,7 @@ function Economy() {
         <p className="g-dim">
           The shares always add up to 100%. Moving one makes room in the others.
         </p>
+        <ArmyOutlook />
       </section>
 
       <section>
@@ -412,6 +425,11 @@ function Economy() {
               <th scope="row">Pay and upkeep</th>
               <td />
               <td>{count(spent.upkeep)}</td>
+            </tr>
+            <tr className="g-sub">
+              <th scope="row">Armies at war</th>
+              <td />
+              <td>{count(spent.war)}</td>
             </tr>
             <tr className="g-sub">
               <th scope="row">Recruits</th>
@@ -540,6 +558,85 @@ function Economy() {
   );
 }
 
+/** What the present policy gives the army, and what a change would do. */
+function ArmyOutlook() {
+  const { game, me } = useMe();
+  const { version } = useStore();
+  const rows = useMemo(() => {
+    const now = planMonth(game, me).ledger;
+    const clampTax = (value: number): number =>
+      Math.max(0, Math.min(WORLD_RULES.maxTax, value));
+    const option = (label: string, ledger: MonthLedger) => ({ label, ledger });
+    const list = [option('Now', now)];
+    if (me.budget.military <= 90) {
+      list.push(
+        option(
+          'Military share 10 points higher',
+          planMonth(game, me, {
+            budget: shiftBudget(me.budget, 'military', me.budget.military + 10),
+          }).ledger,
+        ),
+      );
+    }
+    if (me.budget.military >= 10) {
+      list.push(
+        option(
+          'Military share 10 points lower',
+          planMonth(game, me, {
+            budget: shiftBudget(me.budget, 'military', me.budget.military - 10),
+          }).ledger,
+        ),
+      );
+    }
+    list.push(
+      option(
+        'Citizen tax 5 points higher',
+        planMonth(game, me, {
+          taxes: {
+            ...me.taxes,
+            citizens: clampTax(me.taxes.citizens + 5),
+          },
+        }).ledger,
+      ),
+    );
+    return list;
+  }, [game, me, version]);
+  return (
+    <>
+      <h4>What the army gets each month</h4>
+      <table className="g-table">
+        <thead>
+          <tr>
+            <th />
+            <th>Soldiers</th>
+            <th>Cannons</th>
+            <th>Powder</th>
+            <th>Treasury</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ label, ledger }) => (
+            <tr key={label}>
+              <th scope="row">{label}</th>
+              <td>+{count(ledger.recruits)}</td>
+              <td>+{ledger.cannons.toFixed(1)}</td>
+              <td>+{count(ledger.powder)}</td>
+              <td className={ledger.balance < 0 ? 'g-bad' : undefined}>
+                {signed(ledger.balance)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="g-dim">
+        It is the gold that counts, not the share: a richer empire arms more men
+        with the same percentage. Mines and workshops decide how many cannons
+        can be cast, and the population how many men enlist.
+      </p>
+    </>
+  );
+}
+
 // ---------------------------------------------------------------- military
 
 const GOODS: { kind: Purchase; label: string; step: number }[] = [
@@ -552,65 +649,250 @@ const GOODS: { kind: Purchase; label: string; step: number }[] = [
 
 function Military() {
   const { game, me } = useMe();
-  const armies = armiesOf(game, me.id);
-  const helpers = Object.values(game.armies).filter(
-    (army) =>
-      army.realmId !== me.id &&
-      army.contingents.some((part) => part.realmId === me.id),
-  );
-  const { ledger } = planMonth(game, me);
   const force = militaryOf(game, me.id);
   const limit = armsLimit(game, me);
+  const field = [
+    ...armiesOf(game, me.id).filter((army) => army.role !== 'COLUMN'),
+    ...Object.values(game.armies).filter(
+      (army) =>
+        army.realmId !== me.id &&
+        army.contingents.some((part) => part.realmId === me.id),
+    ),
+  ].sort(
+    (a, b) =>
+      Number(b.role === 'MAIN') - Number(a.role === 'MAIN') ||
+      armySoldiers(b) - armySoldiers(a),
+  );
+  const columns = onTheRoad(game, me.id).filter(
+    (army) => army.role === 'COLUMN',
+  );
+  const places = postsOf(game, me.id).filter(
+    (info) => info.post.kind === 'CITY' || info.post.kind === 'CASTLE',
+  );
+  const home = me.capitalId ?? provincesOf(game, me.id)[0]?.id;
   return (
     <>
       <section>
-        <h3>Your soldiers</h3>
+        <h3>All forces of the empire</h3>
+        <div className="g-figures g-two">
+          <Figure
+            icon="soldiers"
+            label="Soldiers"
+            value={count(force.total)}
+            note={`of ${count(limit)} the empire can support`}
+          />
+          <Figure
+            icon="cannons"
+            label="Cannons"
+            value={count(force.cannons)}
+            note={`training ${Math.round(me.training)} of 100`}
+          />
+        </div>
         <Pools />
-        <Row
-          label="Most the empire can support"
-          hint="One in ten people, plus the standing army of a capital."
-        >
-          {count(limit)}
-        </Row>
-        <Meter value={force.total} max={limit} tone="gold" />
-        <Row label="Training">{Math.round(me.training)} of 100</Row>
-        <Row label="War weariness">{percent(me.weariness)}</Row>
+        {home ? (
+          <Order
+            main
+            note="Call men and cannons from any army, city or castle to one place."
+            onClick={() =>
+              ui.dialog({
+                kind: 'MOBILISE',
+                goal: field[0]
+                  ? { kind: 'ARMY', id: field[0].id }
+                  : { kind: 'MUSTER', provinceId: home },
+              })
+            }
+          >
+            Gather forces
+          </Order>
+        ) : null}
+        <div className="g-pair">
+          <Order
+            blocked={home ? null : 'You hold no city to gather in.'}
+            onClick={() =>
+              ui.dialog({
+                kind: 'MOBILISE',
+                goal: { kind: 'MUSTER', provinceId: home! },
+                from: me.capitalId ? [{ kind: 'CAPITAL' }] : [],
+              })
+            }
+          >
+            Form a new army
+          </Order>
+          <Order onClick={() => ui.dialog({ kind: 'GARRISONS' })}>
+            Spread garrisons
+          </Order>
+        </div>
       </section>
+
       <section>
-        <h3>In the arsenal</h3>
-        <Row label="Cannons in reserve">{count(me.reserve.cannons)}</Row>
-        <Row label="Gunpowder">{count(me.store.powder)}</Row>
-        <Row label="Food">{count(me.store.food)}</Row>
-        <Row label="Sets of arms">{count(me.store.equipment)}</Row>
-        <p className="g-dim">
-          This month brings {count(ledger.recruits)} recruits and{' '}
-          {ledger.cannons.toFixed(1)} cannons, war or peace. They gather in the
-          capital.
-        </p>
-        <Order onClick={() => ui.openPanel('ECONOMY')}>Change the budget</Order>
-      </section>
-      <section>
-        <h3>Armies in the field</h3>
-        {armies.length + helpers.length === 0 ? (
+        <h3>Field armies</h3>
+        {field.length === 0 ? (
           <p className="g-dim">
-            None. Select an enemy territory on your border to send one.
+            None. All of your soldiers are in the capital, cities and castles.
           </p>
         ) : null}
-        {[...armies, ...helpers].map((army) => (
-          <ArmyLine key={army.id} id={army.id} />
+        {field.map((army) => (
+          <ArmyCard key={army.id} id={army.id} />
         ))}
       </section>
+
+      {columns.length > 0 ? (
+        <section>
+          <h3>On the road</h3>
+          {columns.map((army) => (
+            <ArmyLine key={army.id} id={army.id} />
+          ))}
+        </section>
+      ) : null}
+
+      {me.capitalId ? <CapitalView /> : null}
+
+      <section>
+        <h3>City and castle garrisons</h3>
+        {places.length === 0 ? (
+          <p className="g-dim">
+            Your capital is your only place so far. Its reserve defends it.
+          </p>
+        ) : (
+          <table className="g-table g-places">
+            <thead>
+              <tr>
+                <th>Place</th>
+                <th>Soldiers</th>
+                <th>Cannons</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {places.map((info) => (
+                <tr key={postKey(info.post)}>
+                  <th scope="row">
+                    <button
+                      className="g-link"
+                      onClick={() => {
+                        if (info.post.kind === 'CASTLE') {
+                          ui.select({ kind: 'CASTLE', id: info.post.id }, true);
+                        } else {
+                          ui.select(
+                            { kind: 'PROVINCE', id: info.provinceId },
+                            true,
+                          );
+                        }
+                      }}
+                    >
+                      <Icon
+                        name={info.post.kind === 'CASTLE' ? 'castle' : 'city'}
+                      />
+                      {info.name}
+                    </button>
+                    {info.blocked ? (
+                      <small className="g-bad">under siege</small>
+                    ) : info.troops.soldiers <
+                      wantedGarrison(game, info.post) ? (
+                      <small className="g-warning">weak</small>
+                    ) : null}
+                  </th>
+                  <td>{count(info.troops.soldiers)}</td>
+                  <td>{count(info.troops.cannons)}</td>
+                  <td>
+                    <button
+                      className="g-link"
+                      disabled={!!info.blocked}
+                      onClick={() =>
+                        ui.dialog({ kind: 'MOBILISE', goal: info.post })
+                      }
+                    >
+                      Send men
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+
       <section>
         <h3>Buy now, from the treasury</h3>
         <p className="g-dim">
-          Quicker than the budget and nearly twice as expensive. Your treasury
-          holds {count(me.store.gold)} gold.
+          For emergencies: nearly twice as expensive as the monthly budget. Your
+          treasury holds {count(me.store.gold)} gold. What you buy waits in the
+          capital.
         </p>
         {GOODS.map((good) => (
           <Buy key={good.kind} {...good} />
         ))}
       </section>
     </>
+  );
+}
+
+/** One army with the orders used most often. */
+function ArmyCard({ id }: { id: string }) {
+  const { game, me } = useMe();
+  const army = game.armies[id]!;
+  const own = army.realmId === me.id;
+  const siege = Object.values(game.sieges).find((entry) => entry.armyId === id);
+  return (
+    <div className="g-army-card">
+      <button
+        className="g-card"
+        onClick={() => ui.select({ kind: 'ARMY', id }, true)}
+      >
+        <span className="g-card-head">
+          <Swatch color={game.realms[army.realmId]!.color} />
+          <strong>{army.name}</strong>
+          {army.role === 'MAIN' ? <em>Main army</em> : null}
+          {army.king && own ? <em>You lead it</em> : null}
+        </span>
+        <span className="g-card-facts">
+          <span>
+            <b>{count(armySoldiers(army))}</b> soldiers
+          </span>
+          <span>
+            <b>{count(armyCannons(army))}</b> cannons
+          </span>
+          <span>condition {judgeArmy(game, army).condition}</span>
+        </span>
+        <small>{missionText(game, id)}</small>
+      </button>
+      {own ? (
+        <div className="g-card-orders">
+          {siege ? (
+            <button
+              onClick={() =>
+                ui.scene({ kind: 'SIEGE', castleId: siege.castleId })
+              }
+            >
+              Go to the siege
+            </button>
+          ) : null}
+          <button
+            onClick={() =>
+              ui.dialog({ kind: 'MOBILISE', goal: { kind: 'ARMY', id } })
+            }
+          >
+            Reinforce
+          </button>
+          {army.status === 'MARCHING' ? (
+            <button onClick={() => act((state) => haltArmy(state, id))}>
+              Halt
+            </button>
+          ) : (
+            <button onClick={() => ui.dialog({ kind: 'SPLIT', armyId: id })}>
+              Divide
+            </button>
+          )}
+          {siege || !me.capitalId ? null : (
+            <button
+              onClick={() => act((state) => sendHome(state, state.armies[id]!))}
+            >
+              Go home
+            </button>
+          )}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -986,7 +1268,10 @@ function Court({ id }: { id: string }) {
                 }
                 note={aid?.reason}
                 onClick={() =>
-                  ui.dialog({ kind: 'REINFORCE', armyId: armies[0]!.id })
+                  ui.dialog({
+                    kind: 'MOBILISE',
+                    goal: { kind: 'ARMY', id: armies[0]!.id },
+                  })
                 }
               >
                 Ask for soldiers

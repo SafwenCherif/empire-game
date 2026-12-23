@@ -106,6 +106,9 @@ export function StartScreen({ onSandbox }: { onSandbox: () => void }) {
           tier: castle.tier,
           color: mine(id) ? color : world.holder.get(id)!.color,
           siege: false,
+          provinceId: id,
+          important: mine(id),
+          ring: null,
         })),
       ),
       zones: [],
@@ -162,7 +165,7 @@ export function StartScreen({ onSandbox }: { onSandbox: () => void }) {
       <MapCanvas
         model={model}
         focus={focus}
-        onPick={(pick) => {
+        onPick={([pick]) => {
           if (pick?.kind === 'PROVINCE') choose(pick.id);
           if (pick?.kind === 'CASTLE') {
             for (const [id, list] of world.castles) {

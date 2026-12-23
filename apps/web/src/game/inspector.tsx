@@ -1,19 +1,25 @@
+import { useMemo, useState } from 'react';
 import {
   alliesOfRealm,
   areAlliedRealms,
   armiesOf,
+  armyCannons,
   armySoldiers,
   ARMY_STAT_KEYS,
   canAttack,
   castleAccess,
   castlesOf,
+  chooseMainArmy,
   dailyFood,
   formatDate,
+  haltArmy,
+  journeyFrom,
   judgeArmy,
   liftSiege,
-  mergeArmies,
   militaryOf,
   oddsAgainst,
+  onTheRoad,
+  orderJoin,
   orderRelief,
   planMonth,
   populationOf,
@@ -23,16 +29,20 @@ import {
   raiseArmy,
   relationLabel,
   relationOf,
+  renameArmy,
   reserveStrength,
   scoutDefence,
+  sendBack,
   sendHome,
   setLocalTaxes,
   siegeOutlook,
   suggestSupplies,
+  takeCommand,
   warBetween,
   winChance,
   WORLD_RULES,
   type GameState,
+  type Post,
   type Province,
   type TaxRates,
 } from '@empire/domain';
@@ -172,6 +182,7 @@ function ProvinceView({ province }: { province: Province }) {
       .map((army) => judgeArmy(game, army).strength),
   );
   const odds = oddsAgainst(best, scouts);
+  const capital = own && owner.capitalId === province.id;
   return (
     <>
       <header>
@@ -219,6 +230,19 @@ function ProvinceView({ province }: { province: Province }) {
         </section>
       ) : null}
 
+      {castles.length > 0 ? (
+        <section>
+          <h3>
+            {castles.length === 1 ? 'Its castle' : 'Castles in this region'}
+          </h3>
+          {castles.map((castle) => (
+            <CastleCard key={castle.id} id={castle.id} />
+          ))}
+        </section>
+      ) : null}
+
+      {capital ? <CapitalView /> : null}
+
       <section>
         <h3>{own ? 'What it brings you' : 'What it is worth'}</h3>
         <Row label="Population">{count(province.population)}</Row>
@@ -260,7 +284,7 @@ function ProvinceView({ province }: { province: Province }) {
 
       {own ? <LocalTaxes province={province} /> : null}
 
-      {own ? (
+      {own && !capital ? (
         <section>
           <h3>Garrison and stores</h3>
           <Row label="City garrison">
@@ -273,37 +297,7 @@ function ProvinceView({ province }: { province: Province }) {
           >
             {count(province.store.gold)} gold, {count(province.store.food)} food
           </Row>
-          <Order
-            onClick={() =>
-              ui.dialog({
-                kind: 'GARRISON',
-                provinceId: province.id,
-                castleId: null,
-              })
-            }
-          >
-            Change the garrison
-          </Order>
-        </section>
-      ) : null}
-
-      {castles.length > 0 ? (
-        <section>
-          <h3>Castles in this region</h3>
-          {castles.map((castle) => (
-            <button
-              key={castle.id}
-              className="g-line"
-              onClick={() => ui.select({ kind: 'CASTLE', id: castle.id })}
-            >
-              <Icon name="castle" />
-              <span>
-                {castle.name}
-                <small>{game.realms[castle.ownerId]!.name}</small>
-              </span>
-              <b>{count(castle.garrison.soldiers)}</b>
-            </button>
-          ))}
+          <GarrisonOrders post={{ kind: 'CITY', id: province.id }} />
         </section>
       ) : null}
 
@@ -343,6 +337,79 @@ function ProvinceView({ province }: { province: Province }) {
         })}
       </section>
     </>
+  );
+}
+
+/** A castle inside a city's panel: whose it is, and what can be done. */
+function CastleCard({ id }: { id: string }) {
+  const game = useGame();
+  const me = game.playerId;
+  const castle = game.castles[id]!;
+  const owner = game.realms[castle.ownerId]!;
+  const siege = game.sieges[id];
+  const besieger = siege ? game.armies[siege.armyId] : undefined;
+  const access = owner.id === me ? null : castleAccess(game, me, id);
+  return (
+    <div className="g-castle-card">
+      <button
+        className="g-line"
+        onClick={() => ui.select({ kind: 'CASTLE', id }, true)}
+      >
+        <Swatch color={owner.color} />
+        <span>
+          {castle.name}
+          <small>
+            {owner.id === me ? 'Yours' : `Held by ${owner.name}`}
+            {siege ? ', under siege' : `, wall ${Math.round(castle.wall)}%`}
+          </small>
+        </span>
+        <b>{count(castle.garrison.soldiers)}</b>
+      </button>
+      {siege && (besieger?.realmId === me || owner.id === me) ? (
+        <Order main onClick={() => ui.scene({ kind: 'SIEGE', castleId: id })}>
+          Go to the siege
+        </Order>
+      ) : access && !siege ? (
+        <Order
+          main={access.ok}
+          blocked={access.ok ? null : access.reason}
+          onClick={() =>
+            ui.dialog({
+              kind: 'ATTACK',
+              provinceId: castle.provinceId,
+              castleId: id,
+            })
+          }
+        >
+          Besiege {castle.name}
+        </Order>
+      ) : null}
+    </div>
+  );
+}
+
+/** Send men to a place, or call them away from it. */
+function GarrisonOrders({ post }: { post: Post }) {
+  const game = useGame();
+  const { capitalId } = game.realms[game.playerId]!;
+  return (
+    <div className="g-pair">
+      <Order onClick={() => ui.dialog({ kind: 'MOBILISE', goal: post })}>
+        Send men here
+      </Order>
+      <Order
+        blocked={capitalId ? null : 'You have no capital to send them to.'}
+        onClick={() =>
+          ui.dialog({
+            kind: 'MOBILISE',
+            goal: { kind: 'CAPITAL' },
+            from: [post],
+          })
+        }
+      >
+        Call men away
+      </Order>
+    </div>
   );
 }
 
@@ -451,6 +518,9 @@ function CastleView({ id }: { id: string }) {
           {count(castle.garrison.soldiers)} soldiers, {castle.garrison.cannons}{' '}
           cannons
         </Row>
+        <Row label="Room for">
+          {count(WORLD_RULES.castleRoom[castle.tier])} soldiers
+        </Row>
         <Row label="Strength of the walls" hint="1 to 10">
           {castle.defense} of 10
         </Row>
@@ -470,15 +540,30 @@ function CastleView({ id }: { id: string }) {
             {game.realms[besieger.realmId]!.name} has been here since{' '}
             {formatDate(siege.startDay, true)}. {siege.lastNotes[0] ?? ''}
           </p>
-          {own && besieger ? <Relief castleId={id} /> : null}
-          {mine ? (
+          {mine || own ? (
             <Order
               main
               onClick={() => ui.scene({ kind: 'SIEGE', castleId: id })}
             >
-              Command the siege
+              {mine ? 'Command the siege' : 'Command the defence'}
             </Order>
           ) : null}
+          {own ? (
+            <label className="g-check">
+              <input
+                type="checkbox"
+                checked={!!siege.callReserve}
+                onChange={(event) => {
+                  const asked = event.currentTarget.checked;
+                  change((state) => {
+                    state.sieges[id]!.callReserve = asked;
+                  });
+                }}
+              />
+              The garrison may call men from the capital through the lines
+            </label>
+          ) : null}
+          {own && besieger ? <Relief castleId={id} /> : null}
           {mine ? (
             <Order onClick={() => ui.select({ kind: 'ARMY', id: besieger.id })}>
               Orders for the army
@@ -486,21 +571,17 @@ function CastleView({ id }: { id: string }) {
           ) : null}
         </section>
       ) : null}
-      {own ? (
+      {own && siege ? null : own ? (
         <section>
-          <Order
-            onClick={() =>
-              ui.dialog({
-                kind: 'GARRISON',
-                provinceId: province.id,
-                castleId: id,
-              })
-            }
-          >
-            {game.realms[me]!.capitalId
-              ? 'Change the garrison'
-              : 'Lead the garrison out'}
-          </Order>
+          <GarrisonOrders post={{ kind: 'CASTLE', id }} />
+          {game.realms[me]!.capitalId ? null : (
+            <Order
+              main
+              onClick={() => ui.dialog({ kind: 'SALLY', castleId: id })}
+            >
+              Lead the garrison out
+            </Order>
+          )}
         </section>
       ) : siege ? null : (
         <section>
@@ -536,7 +617,11 @@ function Relief({ castleId }: { castleId: string }) {
   const me = game.realms[game.playerId]!;
   const besieger = game.armies[game.sieges[castleId]!.armyId]!;
   const enemy = judgeArmy(game, besieger).strength;
-  const idle = armiesOf(game, me.id).filter((army) => army.status === 'CAMPED');
+  const idle = armiesOf(game, me.id).filter(
+    (army) =>
+      army.role !== 'COLUMN' &&
+      (army.status === 'CAMPED' || army.status === 'MARCHING'),
+  );
   const levy = {
     soldiers: Math.floor((me.reserve.soldiers * 0.8) / 50) * 50,
     cannons: Math.floor(me.reserve.cannons * 0.8),
@@ -634,22 +719,34 @@ function ArmyView({ id }: { id: string }) {
   const others = armiesOf(game, me).filter(
     (other) =>
       other.id !== id &&
-      other.provinceId === army.provinceId &&
-      other.status === 'CAMPED',
+      other.role !== 'COLUMN' &&
+      other.status !== 'BATTLE' &&
+      other.status !== 'RETREAT',
   );
   const days = army.food / Math.max(0.01, dailyFood(army));
-  const busy = camped
-    ? null
-    : army.status === 'MARCHING'
-      ? 'The army is on the march.'
+  // A marching army can be given a new order at any time.
+  const busy =
+    camped || army.status === 'MARCHING'
+      ? null
       : army.status === 'SIEGE'
         ? 'Lift the siege first.'
-        : 'The army is about to give battle.';
+        : army.status === 'RETREAT'
+          ? 'Decide first where the survivors go.'
+          : 'The army is about to give battle.';
   return (
     <>
       <header>
-        <p>{own ? 'Your army' : 'Foreign army'}</p>
-        <h2>{army.name}</h2>
+        <p>
+          {own
+            ? army.role === 'MAIN'
+              ? 'Your main army'
+              : army.role === 'COLUMN'
+                ? 'Your column'
+                : 'Your army'
+            : 'Foreign army'}
+          {army.king ? ', led by its ruler' : ''}
+        </p>
+        {own ? <ArmyName key={army.name} id={id} /> : <h2>{army.name}</h2>}
         <RealmLink id={army.realmId} />
       </header>
       <section>
@@ -746,6 +843,7 @@ function ArmyView({ id }: { id: string }) {
               }
             />
           </section>
+          {army.role === 'COLUMN' ? null : <Command id={id} />}
           <section>
             <h3>Orders</h3>
             {siege ? (
@@ -795,24 +893,56 @@ function ArmyView({ id }: { id: string }) {
               blocked={
                 army.status === 'BATTLE' ? 'Decide the battle first.' : null
               }
-              onClick={() => ui.dialog({ kind: 'REINFORCE', armyId: id })}
+              note="From the capital, garrisons, other armies or allies."
+              onClick={() =>
+                ui.dialog({ kind: 'MOBILISE', goal: { kind: 'ARMY', id } })
+              }
             >
-              Send reinforcements and supplies
+              Reinforce this army
             </Order>
-            {others.map((other) => (
+            {army.status === 'MARCHING' ? (
               <Order
-                key={other.id}
-                blocked={busy}
-                onClick={() =>
-                  act(
-                    (state) => mergeArmies(state, other.id, id),
-                    `The ${other.name} joins the ${army.name}.`,
-                  )
-                }
+                note="It goes back to the last friendly place it passed. You can also give it a new order directly."
+                onClick={() => act((state) => haltArmy(state, id))}
               >
-                Take in the {other.name} ({count(armySoldiers(other))})
+                Halt the march
               </Order>
+            ) : (
+              <Order
+                blocked={
+                  army.status === 'BATTLE' ? 'Decide the battle first.' : null
+                }
+                onClick={() => ui.dialog({ kind: 'SPLIT', armyId: id })}
+              >
+                Divide this army
+              </Order>
+            )}
+            {others.map((other) => (
+              <JoinOrder key={other.id} from={id} into={other.id} busy={busy} />
             ))}
+            <Order
+              blocked={busy}
+              note="All of it, or as many men as you choose, to any army, city or castle."
+              onClick={() =>
+                ui.dialog({
+                  kind: 'MOBILISE',
+                  goal: realm.capitalId
+                    ? { kind: 'CAPITAL' }
+                    : { kind: 'MUSTER', provinceId: army.provinceId },
+                  from: [{ kind: 'ARMY', id }],
+                })
+              }
+            >
+              Send men elsewhere
+            </Order>
+            {army.origins && camped ? (
+              <Order
+                note="The men you called from cities and castles go back to their posts."
+                onClick={() => act((state) => sendBack(state, id))}
+              >
+                Send the garrisons back
+              </Order>
+            ) : null}
             <Order
               blocked={busy}
               note={
@@ -828,6 +958,221 @@ function ArmyView({ id }: { id: string }) {
         </>
       ) : null}
     </>
+  );
+}
+
+/** The name of an army, changed by clicking on it. */
+function ArmyName({ id }: { id: string }) {
+  const game = useGame();
+  const army = game.armies[id]!;
+  const [name, setName] = useState<string | null>(null);
+  if (name === null) {
+    return (
+      <h2>
+        {army.name}{' '}
+        <button className="g-link" onClick={() => setName(army.name)}>
+          Rename
+        </button>
+      </h2>
+    );
+  }
+  return (
+    <form
+      className="g-rename"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (act((state) => renameArmy(state, id, name)).ok) setName(null);
+      }}
+    >
+      <input
+        autoFocus
+        aria-label="Name of the army"
+        maxLength={32}
+        value={name}
+        onChange={(event) => setName(event.currentTarget.value)}
+      />
+      <button className="g-button" type="submit">
+        Save
+      </button>
+    </form>
+  );
+}
+
+/** Which army is the main one, and which one the ruler leads. */
+function Command({ id }: { id: string }) {
+  const game = useGame();
+  const army = game.armies[id]!;
+  const realm = game.realms[army.realmId]!;
+  const riding = realm.ride?.armyId === id ? realm.ride : null;
+  if (army.role === 'MAIN' && army.king) return null;
+  return (
+    <section>
+      {army.king ? null : riding ? (
+        <p>
+          You are on your way to this army and arrive on{' '}
+          {formatDate(riding.arriveDay, true)}.
+        </p>
+      ) : (
+        <Order
+          note="Your presence raises morale. You can lead only one army at a time."
+          onClick={() => act((state) => takeCommand(state, realm.id, id))}
+        >
+          Lead it in person
+        </Order>
+      )}
+      {army.role === 'MAIN' ? null : (
+        <Order onClick={() => act((state) => chooseMainArmy(state, id))}>
+          Make it the main army
+        </Order>
+      )}
+    </section>
+  );
+}
+
+/** The whole army goes to another one and becomes part of it. */
+function JoinOrder({
+  from,
+  into,
+  busy,
+}: {
+  from: string;
+  into: string;
+  busy: string | null;
+}) {
+  const game = useGame();
+  const army = game.armies[from]!;
+  const other = game.armies[into]!;
+  const road = journeyFrom(
+    game,
+    game.playerId,
+    { kind: 'ARMY', id: from },
+    { kind: 'ARMY', id: into },
+    { soldiers: armySoldiers(army), cannons: armyCannons(army) },
+    army.pace,
+  );
+  return (
+    <Order
+      blocked={busy ?? (road ? null : 'No open road leads there.')}
+      note={
+        road
+          ? road.days > 0
+            ? `They meet in ${road.days} days.`
+            : 'They stand in the same place and join at once.'
+          : undefined
+      }
+      onClick={() =>
+        act(
+          (state) => orderJoin(state, from, into),
+          road && road.days > 0
+            ? `The ${army.name} marches to join the ${other.name}.`
+            : `The ${army.name} joins the ${other.name}.`,
+        )
+      }
+    >
+      Join the {other.name} ({count(armySoldiers(other))})
+    </Order>
+  );
+}
+
+// ----------------------------------------------------------------- capital
+
+/** What waits in the capital, what a month adds to it, and what it costs. */
+export function CapitalView() {
+  const game = useGame();
+  const { version } = useStore();
+  const me = game.realms[game.playerId]!;
+  const { ledger } = useMemo(() => planMonth(game, me), [game, me, version]);
+  const { spent, allocated } = ledger;
+  const coming = onTheRoad(game, me.id);
+  const plus = (value: number, digits = 0): string =>
+    `+${digits > 0 ? value.toFixed(digits) : count(value)} a month`;
+  const making =
+    spent.recruits +
+    spent.cannons +
+    spent.equipment +
+    spent.food +
+    spent.powder;
+  return (
+    <section className="g-capital">
+      <h3>In the capital</h3>
+      <table className="g-table">
+        <tbody>
+          <tr>
+            <th scope="row">Soldiers ready</th>
+            <td>{count(me.reserve.soldiers)}</td>
+            <td>{plus(ledger.recruits)}</td>
+          </tr>
+          <tr>
+            <th scope="row">Cannons</th>
+            <td>{count(me.reserve.cannons)}</td>
+            <td>{plus(ledger.cannons, 1)}</td>
+          </tr>
+          <tr>
+            <th scope="row">Gunpowder</th>
+            <td>{count(me.store.powder)}</td>
+            <td>{plus(ledger.powder)}</td>
+          </tr>
+          <tr>
+            <th scope="row">Sets of arms</th>
+            <td>{count(me.store.equipment)}</td>
+            <td>{plus(ledger.equipment + ledger.recruits)}</td>
+          </tr>
+          <tr>
+            <th scope="row">Food</th>
+            <td>{count(me.store.food)}</td>
+            <td>
+              {ledger.foodChange >= 0 ? '+' : '−'}
+              {count(Math.abs(ledger.foodChange))} a month
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <Row label="Military budget">
+        {count(allocated.military)} gold a month
+      </Row>
+      <Row label="Pay and upkeep">−{count(spent.upkeep)}</Row>
+      <Row
+        label="Armies at war"
+        hint="Soldiers away from home cost a third more."
+      >
+        −{count(spent.war)}
+      </Row>
+      <Row label="Left for recruits, cannons and supplies">{count(making)}</Row>
+      {ledger.notes.map((note) => (
+        <p key={note} className="g-warning">
+          {note}
+        </p>
+      ))}
+      <Order
+        main
+        blocked={
+          me.reserve.soldiers < 50 ? 'Nobody is ready to march yet.' : null
+        }
+        onClick={() => {
+          const main = armiesOf(game, me.id)
+            .filter((army) => army.role !== 'COLUMN')
+            .sort((a, b) => armySoldiers(b) - armySoldiers(a))[0];
+          ui.dialog({
+            kind: 'MOBILISE',
+            goal: main
+              ? { kind: 'ARMY', id: main.id }
+              : { kind: 'MUSTER', provinceId: me.capitalId! },
+            from: [{ kind: 'CAPITAL' }],
+          });
+        }}
+      >
+        Send soldiers from the capital
+      </Order>
+      <Order onClick={() => ui.openPanel('ECONOMY')}>Change the budget</Order>
+      {coming.length > 0 ? (
+        <>
+          <h4>On the road</h4>
+          {coming.map((army) => (
+            <ArmyLine key={army.id} id={army.id} />
+          ))}
+        </>
+      ) : null}
+    </section>
   );
 }
 

@@ -961,6 +961,138 @@ function ladder(): THREE.BufferGeometry {
   ]);
 }
 
+/** Height of the platform of a siege tower, where the drawbridge hangs. */
+export const TOWER_DECK = 10.4;
+
+/** A timber tower on wheels, clad in raw hides, taller than a curtain wall. */
+function siegeTower(): THREE.BufferGeometry {
+  const storeys = [0, 1, 2, 3].map((floor) => ({
+    y: 1.1 + floor * 3.1,
+    half: 2.35 - floor * 0.16,
+  }));
+  return assemble([
+    { geometry: box(5.6, 0.45, 5.9, 0, 0.95, 0), color: 0x86633a },
+    ...[-1, 1].flatMap((side): Part[] =>
+      [-2.1, 0, 2.1].map((z): Part => ({
+        geometry: tube(
+          0.85,
+          0.85,
+          0.34,
+          10,
+          side * 2.95,
+          0.85,
+          z,
+          [0, 0, Math.PI / 2],
+          false,
+        ),
+        color: 0x4a3320,
+      })),
+    ),
+    ...storeys.flatMap(({ y, half }, floor): Part[] => [
+      // Hides on three sides; the back is open, with ladders inside.
+      {
+        geometry: box(0.16, 2.9, half * 2, -half, y + 1.55, 0),
+        color: floor % 2 ? 0xb98a5e : 0xa87a50,
+      },
+      {
+        geometry: box(0.16, 2.9, half * 2, half, y + 1.55, 0),
+        color: floor % 2 ? 0xb08257 : 0xbd9166,
+      },
+      {
+        geometry: box(half * 2, 2.9, 0.16, 0, y + 1.55, half),
+        color: floor % 2 ? 0xb4875c : 0xa4764a,
+      },
+      { geometry: box(half * 2.1, 0.2, half * 2.1, 0, y, 0), color: 0x8f6a40 },
+      ...[-1, 1].flatMap((a): Part[] =>
+        [-1, 1].map((b): Part => ({
+          geometry: box(0.3, 3.2, 0.3, a * half, y + 1.6, b * half),
+          color: 0x7a5733,
+        })),
+      ),
+      {
+        geometry: box(0.7, 0.5, 0.1, 0, y + 1.9, half + 0.12),
+        color: 0x1a120a,
+      },
+    ]),
+    // The fighting deck with its drawbridge towards the wall.
+    {
+      geometry: box(4.4, 0.24, 4.4, 0, TOWER_DECK + 3.1, 0),
+      color: 0x6f5030,
+    },
+    {
+      geometry: box(3, 0.18, 4.6, 0, TOWER_DECK + 0.4, 4.2, [0.08, 0, 0]),
+      color: 0x8b6a42,
+    },
+    ...[-1, 1].map((side): Part => ({
+      geometry: box(0.16, 1.1, 4.4, side * 2.15, TOWER_DECK + 3.7, 0),
+      color: 0x7a5636,
+    })),
+    {
+      geometry: box(2.6, 1.7, 0.07, 0, TOWER_DECK - 1.6, 2.35),
+      color: CLOTH,
+      team: 1,
+    },
+  ]);
+}
+
+/** An iron-shod beam under a pitched roof, pushed against the gate. */
+function batteringRam(): THREE.BufferGeometry {
+  return assemble([
+    ...[-1, 1].flatMap((side): Part[] => [
+      {
+        geometry: box(0.16, 2.5, 6.4, side * 0.86, 3.05, 0, [
+          0,
+          0,
+          side * 0.86,
+        ]),
+        color: 0xa87c50,
+      },
+      ...[-2.4, 0, 2.4].flatMap((z): Part[] => [
+        { geometry: box(0.24, 2.4, 0.24, side * 1.5, 1.4, z), color: 0x7a5733 },
+        {
+          geometry: tube(
+            0.55,
+            0.55,
+            0.26,
+            9,
+            side * 1.75,
+            0.55,
+            z,
+            [0, 0, Math.PI / 2],
+            false,
+          ),
+          color: 0x4a3320,
+        },
+      ]),
+    ]),
+    {
+      geometry: tube(0.34, 0.34, 7.6, 8, 0, 1.55, 0.8, [Math.PI / 2, 0, 0]),
+      color: 0x6a4a2a,
+    },
+    {
+      geometry: cone(0.46, 1, 8, 0, 1.55, 5.05, [Math.PI / 2, 0, 0]),
+      color: DARK_STEEL,
+    },
+    {
+      geometry: tube(0.4, 0.4, 0.3, 8, 0, 1.55, 4.4, [Math.PI / 2, 0, 0]),
+      color: STEEL,
+    },
+  ]);
+}
+
+/** A wooden shield on props: archers shoot from behind it. */
+function mantlet(): THREE.BufferGeometry {
+  return assemble([
+    { geometry: box(2.3, 1.9, 0.14, 0, 1, 0, [-0.2, 0, 0]), color: 0xa67a4e },
+    { geometry: box(2.4, 0.14, 0.18, 0, 1.5, 0.02), color: 0x7a5733 },
+    { geometry: box(2.4, 0.14, 0.18, 0, 0.6, 0.18), color: 0x7a5733 },
+    ...[-0.8, 0.8].map((x): Part => ({
+      geometry: box(0.12, 1.7, 0.12, x, 0.75, -0.55, [0.75, 0, 0]),
+      color: 0x7a5733,
+    })),
+  ]);
+}
+
 function grassTuft(): THREE.BufferGeometry {
   const blades = Array.from({ length: 6 }, (_, index): Part => {
     const angle = index * 1.05;
@@ -1039,6 +1171,9 @@ const BUILDERS = {
   ship,
   rowingBoat,
   ladder,
+  siegeTower,
+  batteringRam,
+  mantlet,
 } as const;
 
 export type ModelName = keyof typeof BUILDERS;

@@ -1,7 +1,5 @@
 import { useState } from 'react';
 import {
-  aidOffer,
-  alliesOfRealm,
   armiesOf,
   armyCannons,
   armySoldiers,
@@ -9,21 +7,16 @@ import {
   findRoute,
   forecastMarch,
   formatDate,
+  isWinter,
   judgeArmy,
   militaryOf,
   oddsAgainst,
   orderAttack,
   orderSiege,
-  pauseLeft,
   raiseArmy,
-  recallGarrison,
-  requestTroops,
   reserveStrength,
-  sally,
   scoutDefence,
-  sendGarrison,
   sendHome,
-  sendReinforcements,
   siegeOutlook,
   suggestSupplies,
   travelDays,
@@ -33,6 +26,7 @@ import {
   type MarchPace,
   type RationPolicy,
 } from '@empire/domain';
+import { Garrisons, Mobilise, Sally, Split } from './command.js';
 import {
   act,
   closeCampaign,
@@ -42,6 +36,7 @@ import {
   useGame,
   useStore,
 } from './store.js';
+import { missionText } from './map-tip.js';
 import {
   Choice,
   Icon,
@@ -69,11 +64,17 @@ export function Dialogs() {
       />
     );
   }
-  if (dialog.kind === 'REINFORCE') {
-    return <Reinforce armyId={dialog.armyId} onClose={close} />;
+  if (dialog.kind === 'MOBILISE') {
+    return (
+      <Mobilise key={JSON.stringify(dialog.goal)} {...dialog} onClose={close} />
+    );
   }
-  if (dialog.kind === 'GARRISON') {
-    return <Garrison {...dialog} onClose={close} />;
+  if (dialog.kind === 'SPLIT') {
+    return <Split armyId={dialog.armyId} onClose={close} />;
+  }
+  if (dialog.kind === 'GARRISONS') return <Garrisons onClose={close} />;
+  if (dialog.kind === 'SALLY') {
+    return <Sally castleId={dialog.castleId} onClose={close} />;
   }
   if (dialog.kind === 'HELP') return <Help onClose={close} />;
   return <Menu onClose={close} />;
@@ -177,15 +178,21 @@ function AttackPlanner({
   const castle = castleId ? game.castles[castleId]! : null;
   const enemy = game.realms[castle?.ownerId ?? target.ownerId]!;
   const war = warBetween(game, me.id, enemy.id);
-  const idle = armiesOf(game, me.id).filter((army) => army.status === 'CAMPED');
+  const idle = armiesOf(game, me.id)
+    .filter(
+      (army) =>
+        army.role !== 'COLUMN' &&
+        (army.status === 'CAMPED' || army.status === 'MARCHING'),
+    )
+    .sort((a, b) => armySoldiers(b) - armySoldiers(a));
   const canLevy = !!me.capitalId && me.reserve.soldiers >= 100;
   const monthsOut = castle ? 5 : 3;
   const [chosen, setChosen] = useState<string>(() =>
     armyId && idle.some((army) => army.id === armyId)
       ? armyId
-      : canLevy
-        ? NEW
-        : (idle[0]?.id ?? NEW),
+      : // An army that already stands is used before another one is raised.
+        (idle.find((army) => army.status === 'CAMPED')?.id ??
+        (canLevy ? NEW : (idle[0]?.id ?? NEW))),
   );
   const [levy, setLevy] = useState<Levy>(() => {
     const soldiers = Math.floor((me.reserve.soldiers * 0.8) / 50) * 50;
@@ -215,7 +222,13 @@ function AttackPlanner({
     : castle && ownGround
       ? route && {
           km: route.km,
-          days: travelDays(route, troops.soldiers, troops.cannons, pace),
+          days: travelDays(
+            route,
+            troops.soldiers,
+            troops.cannons,
+            pace,
+            isWinter(game.day),
+          ),
           naval: false,
           path: route.path,
         }
@@ -320,7 +333,7 @@ function AttackPlanner({
               >
                 <Icon name="soldiers" />
                 <span>
-                  A new army from the capital
+                  Raise a new army in the capital
                   <small>{count(me.reserve.soldiers)} in reserve</small>
                 </span>
               </button>
@@ -336,7 +349,7 @@ function AttackPlanner({
                 <span>
                   {entry.name}
                   <small>
-                    in {game.provinces[entry.provinceId]!.name}, condition{' '}
+                    {missionText(game, entry.id)}, condition{' '}
                     {judgeArmy(game, entry).condition}
                   </small>
                 </span>
@@ -352,6 +365,17 @@ function AttackPlanner({
                 {count(army.food)}, {Math.floor(foodDays)} days
               </Row>
               <Row label="Gunpowder">{count(army.powder)}</Row>
+              <Order
+                note="Call men and cannons from the capital, garrisons or other armies first."
+                onClick={() =>
+                  ui.dialog({
+                    kind: 'MOBILISE',
+                    goal: { kind: 'ARMY', id: army.id },
+                  })
+                }
+              >
+                Reinforce it first
+              </Order>
             </>
           ) : (
             <>
@@ -465,244 +489,6 @@ function AttackPlanner({
   );
 }
 
-function Reinforce({
-  armyId,
-  onClose,
-}: {
-  armyId: string;
-  onClose: () => void;
-}) {
-  const game = useGame();
-  const me = game.realms[game.playerId]!;
-  const army = game.armies[armyId];
-  const allies = alliesOfRealm(game, me.id);
-  const [levy, setLevy] = useState<Levy>(() => {
-    const soldiers = Math.min(
-      Math.floor((me.reserve.soldiers * 0.5) / 50) * 50,
-      20_000,
-    );
-    return {
-      soldiers,
-      cannons: 0,
-      ...suggestSupplies(me, soldiers, 0, 4),
-    };
-  });
-  if (!army) return null;
-  const goal =
-    army.status === 'MARCHING' && army.mission
-      ? army.mission.provinceId
-      : army.provinceId;
-  const route = me.capitalId
-    ? findRoute(game, me.id, me.capitalId, goal, { lastStepOpen: true })
-    : null;
-  const days = route
-    ? travelDays(route, levy.soldiers, levy.cannons, 'STEADY')
-    : 0;
-  return (
-    <Modal
-      wide
-      kicker={`${army.name}, ${count(armySoldiers(army))} soldiers`}
-      title="Reinforcements and supplies"
-      onClose={onClose}
-      footer={
-        <button className="g-button" onClick={onClose}>
-          Close
-        </button>
-      }
-    >
-      <div className="g-columns">
-        <section>
-          <h3>From your capital</h3>
-          <LevyForm levy={levy} onChange={setLevy} monthsOut={4} />
-          {route ? (
-            <Row label="Arrives">
-              {formatDate(game.day + days, true)}, in {plural(days, 'day')}
-            </Row>
-          ) : null}
-          <Order
-            main
-            blocked={
-              !me.capitalId
-                ? 'You have no capital to send them from.'
-                : !route
-                  ? 'No open road leads from the capital to this army.'
-                  : levy.soldiers < 50
-                    ? 'A convoy needs at least 50 soldiers to guard the road.'
-                    : null
-            }
-            note="They leave the reserve now and are not lost if the army moves: they follow it."
-            onClick={() => {
-              const result = act(
-                (state) => sendReinforcements(state, me.id, armyId, levy),
-                `${count(levy.soldiers)} soldiers are on their way.`,
-              );
-              if (result.ok) onClose();
-            }}
-          >
-            Send them
-          </Order>
-        </section>
-        <section>
-          <h3>From your allies</h3>
-          {allies.length === 0 ? (
-            <p className="g-dim">
-              You have no allies yet. Friendship above{' '}
-              {WORLD_RULES.allianceThreshold} lets you ask for an alliance.
-            </p>
-          ) : null}
-          {allies.map((ally) => {
-            const offer = aidOffer(game, ally.id, me.id);
-            const left = pauseLeft(game, 'TROOPS', me.id, ally.id);
-            return (
-              <div key={ally.id} className="g-ally">
-                <strong>
-                  <Swatch color={ally.color} /> {ally.name}
-                </strong>
-                <p>
-                  {offer.soldiers > 0
-                    ? `${count(offer.soldiers)} soldiers, ${offer.cannons} cannons, ${count(offer.food)} food, ${count(offer.powder)} gunpowder. `
-                    : ''}
-                  {offer.reason}
-                </p>
-                <Order
-                  blocked={
-                    left > 0
-                      ? `They can be asked again in ${Math.ceil(left / 30)} months.`
-                      : offer.soldiers <= 0
-                        ? offer.reason
-                        : null
-                  }
-                  note="They stay soldiers of their own empire and go home after the campaign."
-                  onClick={() =>
-                    act(
-                      (state) => requestTroops(state, me.id, ally.id, armyId),
-                      `${ally.name} sends ${count(offer.soldiers)} soldiers.`,
-                    )
-                  }
-                >
-                  Ask for help
-                </Order>
-              </div>
-            );
-          })}
-        </section>
-      </div>
-    </Modal>
-  );
-}
-
-function Garrison({
-  provinceId,
-  castleId,
-  onClose,
-}: {
-  provinceId: string;
-  castleId: string | null;
-  onClose: () => void;
-}) {
-  const game = useGame();
-  const me = game.realms[game.playerId]!;
-  const place = castleId
-    ? game.castles[castleId]!
-    : game.provinces[provinceId]!;
-  const last = !me.capitalId && castleId !== null;
-  const [mode, setMode] = useState<'SEND' | 'RECALL'>(last ? 'RECALL' : 'SEND');
-  const source = mode === 'SEND' ? me.reserve : place.garrison;
-  const [soldiers, setSoldiers] = useState(() =>
-    last ? Math.floor((place.garrison.soldiers * 0.8) / 50) * 50 : 500,
-  );
-  const [cannons, setCannons] = useState(0);
-  const men = Math.min(soldiers, source.soldiers);
-  const guns = Math.min(cannons, source.cannons);
-  const troops = { soldiers: men, cannons: guns };
-  return (
-    <Modal
-      kicker={last ? 'Your last stronghold' : 'Garrison'}
-      title={place.name}
-      onClose={onClose}
-      footer={
-        <>
-          <button className="g-button" onClick={onClose}>
-            Cancel
-          </button>
-          <Order
-            main
-            blocked={
-              men < 1
-                ? 'Choose how many soldiers.'
-                : last && men < 100
-                  ? 'An army needs at least 100 soldiers.'
-                  : null
-            }
-            onClick={() => {
-              const result = act<unknown>(
-                (state) =>
-                  last
-                    ? sally(state, me.id, castleId!, troops)
-                    : mode === 'SEND'
-                      ? sendGarrison(
-                          state,
-                          me.id,
-                          { provinceId, castleId },
-                          troops,
-                        )
-                      : recallGarrison(
-                          state,
-                          me.id,
-                          { provinceId, castleId },
-                          troops,
-                        ),
-                last
-                  ? 'The gates open. Your army stands before the walls.'
-                  : mode === 'SEND'
-                    ? 'The soldiers are on their way.'
-                    : 'The soldiers are on their way to the capital.',
-              );
-              if (result.ok) onClose();
-            }}
-          >
-            {last ? 'Lead them out' : mode === 'SEND' ? 'Send' : 'Recall'}
-          </Order>
-        </>
-      }
-    >
-      <p>
-        {place.garrison.soldiers.toLocaleString('en')} soldiers and{' '}
-        {place.garrison.cannons} cannons hold {place.name}.{' '}
-        {last
-          ? 'With an army in the field you can retake the city around it.'
-          : `${count(me.reserve.soldiers)} soldiers wait in the capital.`}
-      </p>
-      {last ? null : (
-        <Choice
-          label="Order"
-          value={mode}
-          options={[
-            { value: 'SEND', label: 'Send from the reserve' },
-            { value: 'RECALL', label: 'Recall to the capital' },
-          ]}
-          onChange={setMode}
-        />
-      )}
-      <Slider
-        label="Soldiers"
-        value={men}
-        max={source.soldiers}
-        step={50}
-        display={`${count(men)} of ${count(source.soldiers)}`}
-        onChange={setSoldiers}
-      />
-      <Slider
-        label="Cannons"
-        value={guns}
-        max={source.cannons}
-        display={`${guns} of ${source.cannons}`}
-        onChange={setCannons}
-      />
-    </Modal>
-  );
-}
-
 function Menu({ onClose }: { onClose: () => void }) {
   const { films, saveError } = useStore();
   return (
@@ -776,18 +562,20 @@ function Help({ onClose }: { onClose: () => void }) {
         <section>
           <h3>Armies</h3>
           <p>
-            Soldiers are never created for a battle. An army is taken from your
-            reserve, eats from its own wagons, and goes on with whoever
-            survives. After a battle you can march on, rest, send for
-            reinforcements or go home.
+            Your empire has one body of soldiers, spread over armies, the
+            capital, cities and castles. The Military panel shows all of them.
+            “Gather forces” calls any number of men and cannons from any of
+            these places to one point; they need time on the road. Armies can be
+            divided, joined, renamed and turned around at any time.
           </p>
         </section>
         <section>
           <h3>Castles</h3>
           <p>
             A castle keeps 70% of its region’s soldiers, gold and guns, and does
-            not fall with the city. Besiege it: bring cannons, powder and food.
-            Sieges go on with the clock, or you command them yourself.
+            not fall with the city: beaten defenders can shut themselves up in
+            it. Bring cannons, powder and food. When a siege begins you can go
+            there and command it week by week, from either side of the wall.
           </p>
         </section>
         <section>

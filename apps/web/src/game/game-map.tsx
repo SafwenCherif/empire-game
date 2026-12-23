@@ -15,6 +15,7 @@ import {
 import MapCanvas, { type MapModel, type MapPick } from './map-canvas.js';
 import { ui, useGame, useStore } from './store.js';
 import { MapTip } from './map-tip.js';
+import { Icon } from './ui.js';
 
 /** Where an army is right now on its road. */
 export function positionOf(game: GameState, army: FieldArmy): Position {
@@ -106,8 +107,10 @@ function buildModel(
           ...provincesOf(game, me).map((entry) => entry.id),
         ])
       : null;
+  const near = reachableProvinces(game, me);
+  const reachable = new Set(near.map((entry) => entry.id));
   const targets = new Set(
-    reachableProvinces(game, me)
+    near
       .filter(
         (entry) =>
           (!emphasis || entry.ownerId === shownRealm) &&
@@ -123,6 +126,9 @@ function buildModel(
     (army.mission !== null &&
       game.provinces[army.mission.provinceId]!.ownerId === me);
   const armies = Object.values(game.armies);
+  const besieged = new Map(
+    Object.values(game.sieges).map((siege) => [siege.armyId, siege.castleId]),
+  );
   return {
     owner: (id) => {
       const realm = game.realms[game.provinces[id]!.ownerId]!;
@@ -144,6 +150,19 @@ function buildModel(
       tier: castle.tier,
       color: game.realms[castle.ownerId]!.color,
       siege: !!game.sieges[castle.id],
+      provinceId: castle.provinceId,
+      important:
+        castle.ownerId === me ||
+        enemies.has(castle.ownerId) ||
+        game.provinces[castle.provinceId]!.ownerId === me ||
+        reachable.has(castle.provinceId),
+      ring:
+        selection?.kind === 'CASTLE' && selection.id === castle.id
+          ? ('SELECTED' as const)
+          : castle.ownerId !== me &&
+              game.provinces[castle.provinceId]!.ownerId === me
+            ? ('HOSTILE' as const)
+            : null,
     })),
     zones: Object.values(game.castles)
       .filter(
@@ -164,6 +183,8 @@ function buildModel(
       own: army.realmId === me,
       important: important(army),
       text: shortCount(armySoldiers(army)),
+      campId: army.mission ? null : army.provinceId,
+      castleId: besieged.get(army.id) ?? null,
     })),
     routes: armies
       .filter((army) => army.mission && important(army))
@@ -183,6 +204,11 @@ export function GameMap() {
   const { version, selection, focus } = useStore();
   const [tip, setTip] = useState<{
     pick: MapPick;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [choice, setChoice] = useState<{
+    picks: MapPick[];
     x: number;
     y: number;
   } | null>(null);
@@ -220,10 +246,70 @@ export function GameMap() {
       <MapCanvas
         model={model}
         focus={focus}
-        onPick={(pick) => ui.select(pick)}
+        onPick={(picks, x, y) => {
+          setTip(null);
+          const icons = picks.filter((pick) => pick.kind !== 'PROVINCE');
+          // Two icons on one spot: ask instead of guessing.
+          if (icons.length > 1) setChoice({ picks, x, y });
+          else {
+            setChoice(null);
+            ui.select(picks[0] ?? null);
+          }
+        }}
         onHover={(pick, x, y) => setTip(pick ? { pick, x, y } : null)}
       />
-      {tip ? <MapTip pick={tip.pick} x={tip.x} y={tip.y} /> : null}
+      {tip && !choice ? <MapTip pick={tip.pick} x={tip.x} y={tip.y} /> : null}
+      {choice ? (
+        <div
+          className="g-choose"
+          role="menu"
+          aria-label="What do you mean?"
+          style={{
+            left: Math.min(choice.x + 10, window.innerWidth - 270),
+            top: Math.min(choice.y + 10, window.innerHeight - 220),
+          }}
+        >
+          {choice.picks.map((pick) => (
+            <button
+              key={pick.kind + pick.id}
+              role="menuitem"
+              className="g-line"
+              onClick={() => {
+                setChoice(null);
+                ui.select(pick);
+              }}
+            >
+              <Icon
+                name={
+                  pick.kind === 'CASTLE'
+                    ? 'castle'
+                    : pick.kind === 'ARMY'
+                      ? 'war'
+                      : 'city'
+                }
+              />
+              <span>
+                {pick.kind === 'CASTLE'
+                  ? game.castles[pick.id]!.name
+                  : pick.kind === 'ARMY'
+                    ? (game.armies[pick.id]?.name ?? 'Army')
+                    : game.provinces[pick.id]!.name}
+                <small>
+                  {
+                    game.realms[
+                      pick.kind === 'CASTLE'
+                        ? game.castles[pick.id]!.ownerId
+                        : pick.kind === 'ARMY'
+                          ? (game.armies[pick.id]?.realmId ?? game.playerId)
+                          : game.provinces[pick.id]!.ownerId
+                    ]!.name
+                  }
+                </small>
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : null}
     </>
   );
 }

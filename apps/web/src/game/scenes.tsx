@@ -3,6 +3,7 @@ import {
   armyCannons,
   armySoldiers,
   assessMobilization,
+  besiegerOrder,
   battleSetup,
   concludeSiege,
   dateOf,
@@ -201,13 +202,27 @@ function SiegeStage({ castleId }: { castleId: string }) {
     // The castle is the scene's key, so a new siege is a new component.
   }, [castleId]);
 
+  // Something on the map ended the siege: a relief army, a peace, a fall.
+  const over = !siege || !army;
+  useEffect(() => {
+    if (!over) return;
+    if (getStore().scene?.kind === 'SIEGE') {
+      ui.scene(null);
+      ui.toast('info', 'The siege is over.');
+    }
+  }, [over]);
+
   if (!launch || !siege || !army) return null;
   const waiting = game.decisions.filter(
     (entry) => entry.kind !== 'REPORT',
   ).length;
 
+  const attacking = army.realmId === game.playerId;
   const link: SiegeLink = {
     state: siege.engine,
+    side: attacking ? 'A' : 'B',
+    enemyOrder: (defender) =>
+      besiegerOrder(getStore().game!, castleId, defender),
     play: (attacker, defender) => {
       const world = getStore().game!;
       const report = playSiegeWeek(world, castleId, attacker, defender);
@@ -268,7 +283,8 @@ function SiegeStage({ castleId }: { castleId: string }) {
       });
       change(() => undefined);
     },
-    onReinforce: () => ui.dialog({ kind: 'REINFORCE', armyId: army.id }),
+    onReinforce: () =>
+      ui.dialog({ kind: 'MOBILISE', goal: { kind: 'ARMY', id: army.id } }),
     notice:
       waiting > 0
         ? `${waiting} ${waiting === 1 ? 'matter waits' : 'matters wait'} for you on the map.`

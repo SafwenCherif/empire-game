@@ -17,11 +17,16 @@ import { Weather } from '../scene3d/weather.js';
 /** What the scene needs to know about the siege as it stands. */
 export interface SiegePicture {
   wall: number;
-  /** Shares of the men who were there at the start, 0-1. */
-  garrison: number;
-  army: number;
+  /** Real numbers: ten times the men fill more of the field. */
+  garrisonMen: number;
+  armyMen: number;
+  /** Share of the townsfolk still alive, 0-1. */
   citizens: number;
   cannons: number;
+  /** Guns on the walls that still have powder. */
+  wallGuns: number;
+  /** Weeks since the siege began: the works creep closer. */
+  week: number;
   weather: string;
   whiteFlag: boolean;
   captured: boolean;
@@ -57,6 +62,18 @@ interface Ball {
   flight: number;
   wall: boolean;
 }
+
+interface Arrow {
+  from: THREE.Vector3;
+  to: THREE.Vector3;
+  start: number;
+  flight: number;
+  arc: number;
+}
+
+/** How full the field looks for so many men: 0.2 to 1.5, by square root. */
+const crowdOf = (men: number, full: number): number =>
+  Math.max(0.12, Math.min(1.5, Math.sqrt(Math.max(0, men) / full)));
 
 interface Body {
   model: ModelName;
@@ -111,6 +128,9 @@ export class SiegeView {
   private readonly crowds = new Map<ModelName, Crowd>();
   private readonly ballMesh: THREE.InstancedMesh;
   private readonly balls: Ball[] = [];
+  private readonly arrowMesh: THREE.InstancedMesh;
+  private readonly arrows: Arrow[] = [];
+  private readonly wallGuns: number[] = [];
   private readonly bodies: Body[] = [];
   private readonly guns: {
     x: number;
@@ -122,10 +142,12 @@ export class SiegeView {
   private readonly theirs: THREE.Color;
   private picture: SiegePicture = {
     wall: 100,
-    garrison: 1,
-    army: 1,
+    garrisonMen: 1000,
+    armyMen: 8000,
     citizens: 1,
     cannons: 0,
+    wallGuns: 0,
+    week: 0,
     weather: 'CLEAR',
     whiteFlag: false,
     captured: false,
@@ -220,21 +242,24 @@ export class SiegeView {
     scatter(stage.crowd('rock', 60), 60, 5, ground, around, [0.5, 1.7]);
 
     const sizes: [ModelName, number][] = [
-      ['infantry', 520],
-      ['archer', 170],
+      ['infantry', 1000],
+      ['archer', 320],
       ['cavalry', 120],
       ['gunner', 90],
       ['guard', 30],
       ['king', 3],
       ['townsfolk', 130],
       ['banner', 50],
-      ['cannon', 14],
+      ['cannon', 34],
       ['wagon', 14],
       ['packHorse', 40],
       ['tent', 40],
       ['keg', 60],
       ['gabion', 60],
       ['ladder', 24],
+      ['siegeTower', 3],
+      ['batteringRam', 2],
+      ['mantlet', 26],
     ];
     for (const [name, capacity] of sizes) {
       this.crowds.set(
@@ -252,7 +277,14 @@ export class SiegeView {
     );
     this.ballMesh.frustumCulled = false;
     this.ballMesh.count = 0;
-    stage.scene.add(this.ballMesh);
+    this.arrowMesh = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(0.045, 0.045, 1),
+      new THREE.MeshLambertMaterial({ color: 0xd9cba4 }),
+      420,
+    );
+    this.arrowMesh.frustumCulled = false;
+    this.arrowMesh.count = 0;
+    stage.scene.add(this.ballMesh, this.arrowMesh);
     stage.start();
   }
 
@@ -398,19 +430,19 @@ export class SiegeView {
         break;
       case 'STORM':
         add(3, 'Over the open ground', (t) => ({
-          from: v(-13 + t * 14.5, 3.4, wall.z + 21),
-          at: v(-10 + t * 15, 1.6, wall.z),
+          from: v(-24 + t * 13, 7.4, wall.z - 21),
+          at: v(-4 + t * 14, 1.2, wall.z + 2),
           fov: 48,
         }));
         add(3, 'Ladders against the wall', (t) => ({
-          from: v(WALL_X - 17 + t, 2.2 + t * 0.7, 31 - t),
-          at: v(WALL_X - 1, top * 0.72, 16),
-          fov: 46,
+          from: v(WALL_X - 33 + t, 6 + t * 0.8, 47 - t * 1.4),
+          at: v(WALL_X - 3, top * 0.6, 15),
+          fov: 44,
         }));
         add(3, 'The fight for the breach', (t) => ({
-          from: v(WALL_X - 21, 7.5 + t * 0.5, wall.z + 13 - t),
-          at: v(WALL_X + 2, 3, wall.z),
-          fov: 44,
+          from: v(WALL_X - 27, 10 + t * 0.5, wall.z + 15 - t),
+          at: v(WALL_X + 1, 2.4, wall.z),
+          fov: 42,
         }));
         add(
           2.6,
@@ -519,7 +551,11 @@ export class SiegeView {
       },
     };
     let main = cuts.reduce((sum, cut) => sum + cut.seconds, 0);
-    const reply = defence[report.defenderAction];
+    // Once the castle has fallen, nobody repairs it or rides for help.
+    const reply =
+      report.assault === 'SUCCEEDED'
+        ? undefined
+        : defence[report.defenderAction];
     if (reply) {
       // A sally is the news of the week; quieter work comes last.
       if (report.defenderAction === 'SORTIE') {
@@ -693,6 +729,7 @@ export class SiegeView {
 
     this.populate(dt);
     this.moveBalls();
+    this.moveArrows();
     this.stage.particles.update(dt);
     this.castle.update(
       dt,
@@ -718,8 +755,9 @@ export class SiegeView {
         report?.attackerAction === 'ACCEPT_PEACE',
     );
     this.camp(dt);
+    this.works();
     this.battery(dt);
-    this.army();
+    this.army(dt);
     this.garrison(dt);
     if (this.turn) this.events(this.turn, dt);
     if (this.picture.captured) this.occupation();
@@ -780,7 +818,10 @@ export class SiegeView {
     const { particles } = this.stage;
     const leaving = this.turn?.report.attackerAction === 'WITHDRAW';
     const random = seeded(5);
-    const tents = Math.round(10 + this.picture.army * 20);
+    const tents = Math.min(
+      36,
+      Math.round(8 + crowdOf(this.picture.armyMen, 20_000) * 18),
+    );
     for (let i = 0; i < tents; i += 1) {
       const x = CAMP_X - 14 + (i % 5) * 8.4 + random() * 1.6;
       const side = Math.floor(i / 5) % 2 ? 1 : -1;
@@ -942,13 +983,196 @@ export class SiegeView {
     this.balls.push({ from, to, start: this.clock, flight: 0.62, wall: true });
   }
 
-  /** The castle has guns of its own and uses them. */
+  /** The castle has guns of its own and uses them while the powder lasts. */
   private answer(): void {
-    const spot = this.rampartSpot(Math.floor(Math.random() * 60));
-    const from = v(spot.x - 1.6, spot.y + 1.1, spot.z);
+    const spots = this.gunSpots();
+    if (spots.length === 0) return;
+    const nth = Math.floor(Math.random() * spots.length);
+    const spot = spots[nth]!;
+    this.wallGuns[nth] = this.clock;
+    const from = v(spot.x - 2.4, spot.y + 1.1, spot.z);
     const to = v(GUN_X + 5 + Math.random() * 14, 0, (Math.random() - 0.5) * 56);
     this.stage.particles.muzzle(from.x, from.y, from.z, -1, 0, 0.8);
     this.balls.push({ from, to, start: this.clock, flight: 0.8, wall: false });
+  }
+
+  /** Embrasures where the castle's own cannons stand. */
+  private gunSpots(): Spot[] {
+    const { rampart } = this.castle;
+    const count = Math.min(12, Math.ceil(this.picture.wallGuns / 3));
+    const spots: Spot[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const spot = rampart[Math.floor(((i + 0.5) * rampart.length) / count)]!;
+      if (!this.gap(spot.z)) spots.push(spot);
+    }
+    return spots;
+  }
+
+  private rampartGuns(): void {
+    this.gunSpots().forEach((spot, i) => {
+      const since = this.clock - (this.wallGuns[i] ?? -9);
+      const kick = since < 1.6 ? Math.exp(-since * 2.6) * 0.9 : 0;
+      this.put(
+        'cannon',
+        spot.x + kick,
+        spot.y,
+        spot.z,
+        -Math.PI / 2,
+        this.theirs,
+        { scale: 0.82 },
+      );
+    });
+  }
+
+  /** Soldiers who do not fit on the walls stand ready in the yard. */
+  private reserves(full: number): void {
+    const men = Math.min(150, Math.round(full * full * 90));
+    for (let i = 0; i < men; i += 1) {
+      const row = Math.floor(i / 12);
+      const side = i % 2 ? 1 : -1;
+      const x = WALL_X + 5.5 + row * 1.5;
+      const z = side * (6 + (Math.floor(i / 2) % 6) * 1.35);
+      this.put('infantry', x, 0.05, z, -Math.PI / 2, this.theirs, {
+        strike: 0.05,
+        phase: this.clock + i,
+        shade: 0.88 + chance(i, 5) * 0.2,
+      });
+    }
+  }
+
+  /** How far the siege works have been pushed towards the wall. */
+  private workFront(): number {
+    return Math.min(WALL_X - 15, GUN_X + 9 + this.picture.week * 2.6);
+  }
+
+  /** Mantlets, gabions and engines, a little closer to the wall each week. */
+  private works(): void {
+    const { turn, picture } = this;
+    if (picture.captured || turn?.report.attackerAction === 'WITHDRAW') return;
+    const front = this.workFront();
+    const storming = turn?.report.attackerAction === 'STORM';
+    const shields = Math.min(
+      13,
+      4 + Math.round(crowdOf(picture.armyMen, 20_000) * 6),
+    );
+    for (let i = 0; i < shields; i += 1) {
+      const z = (i - (shields - 1) / 2) * 5.2;
+      if (Math.abs(z) < 3) continue;
+      const x = front + Math.sin(i * 2.1) * 1.3;
+      const y = ground(x, z);
+      this.put('mantlet', x, y, z, Math.PI / 2, NEUTRAL);
+      if (storming) continue;
+      for (const side of [-0.6, 0.6]) {
+        this.put('archer', x - 1.3, y, z + side, Math.PI / 2, this.ours, {
+          strike: this.night > 0.6 ? 0.05 : 0.55,
+          phase: this.clock * 2.2 + i * 1.9 + side,
+        });
+      }
+    }
+    // A zigzag trench, marked by its gabions, from the guns to the front.
+    const steps = Math.min(30, Math.floor((front - GUN_X) / 1.3) * 2);
+    for (let i = 0; i < steps; i += 1) {
+      const x = GUN_X + 5 + Math.floor(i / 2) * 1.3;
+      const leg = Math.floor(i / 2) % 12;
+      const z = 13 + Math.abs(leg - 6) * 1.5 + (i % 2 ? 1.6 : 0);
+      this.put('gabion', x, ground(x, z), z, i, NEUTRAL, { scale: 0.9 });
+    }
+    // Engines need time to build: a ram first, then towers.
+    if (storming) return;
+    if (picture.week >= 1) {
+      this.put('batteringRam', front - 10, 0, 3.6, Math.PI / 2, this.ours);
+    }
+    for (let i = 0; i < this.towers(); i += 1) {
+      this.put(
+        'siegeTower',
+        front - 12 - i * 3,
+        0,
+        24 + i * 9,
+        Math.PI / 2,
+        this.ours,
+      );
+    }
+  }
+
+  /** Siege towers that have been finished by now. */
+  private towers(): number {
+    const { week, armyMen } = this.picture;
+    return Math.min(2, Math.floor(week / 2), armyMen > 4000 ? 2 : 0);
+  }
+
+  /** Fires and smoke that tell from afar how badly the castle is hurt. */
+  private wreckage(dt: number): void {
+    const { particles } = this.stage;
+    const { castle } = this;
+    const hurt = 100 - this.shownWall;
+    const fires: [number, THREE.Vector3, number][] = [
+      [30, v(castle.breach.x + 3, 0.4, castle.breach.z - 3), 0.9],
+      [45, v(WALL_X + 19, 4.8, -castle.half + 9), 1.3],
+      [58, castle.towerTops[0]!.clone().setY(castle.towerTops[0]!.y - 4), 1.6],
+      [70, v(WALL_X + 26, 4.4, castle.half - 10), 1.5],
+      [82, castle.keepTop.clone().setY(castle.keepTop.y - 5), 2.2],
+    ];
+    for (const [from, at, size] of fires) {
+      if (hurt < from) continue;
+      const grown = size * Math.min(1, 0.45 + (hurt - from) / 25);
+      particles.fire(at.x, at.y, at.z, grown, dt);
+    }
+  }
+
+  private shoot(
+    x: number,
+    y: number,
+    tx: number,
+    ty: number,
+    z = (Math.random() - 0.5) * 50,
+  ): void {
+    const many = 5 + Math.floor(Math.random() * 6);
+    for (let i = 0; i < many && this.arrows.length < 400; i += 1) {
+      const from = v(x, y, z + (Math.random() - 0.5) * 7);
+      const to = v(
+        tx + (Math.random() - 0.5) * 9,
+        ty,
+        z + (Math.random() - 0.5) * 16,
+      );
+      const length = from.distanceTo(to);
+      this.arrows.push({
+        from,
+        to,
+        start: this.clock + Math.random() * 0.5,
+        flight: 0.6 + length / 48,
+        arc: 2 + length * 0.17,
+      });
+    }
+  }
+
+  private moveArrows(): void {
+    const matrix = new THREE.Matrix4();
+    const up = v(0, 1, 0);
+    const at = v(0, 0, 0);
+    const next = v(0, 0, 0);
+    let shown = 0;
+    for (let i = this.arrows.length - 1; i >= 0; i -= 1) {
+      const arrow = this.arrows[i]!;
+      const t = (this.clock - arrow.start) / arrow.flight;
+      if (t < 0) continue;
+      if (this.clock - arrow.start > arrow.flight + 4) {
+        this.arrows.splice(i, 1);
+        continue;
+      }
+      const put = (share: number, out: THREE.Vector3): THREE.Vector3 => {
+        out.lerpVectors(arrow.from, arrow.to, share);
+        out.y += Math.sin(share * Math.PI) * arrow.arc;
+        return out;
+      };
+      const share = Math.min(1, t);
+      put(share, at);
+      put(share - 0.03, next);
+      matrix.lookAt(at, next, up).setPosition(at);
+      this.arrowMesh.setMatrixAt(shown, matrix);
+      shown += 1;
+    }
+    this.arrowMesh.count = shown;
+    this.arrowMesh.instanceMatrix.needsUpdate = true;
   }
 
   private moveBalls(): void {
@@ -978,7 +1202,7 @@ export class SiegeView {
   }
 
   /** The besieging regiments, drawn up between the guns and the camp. */
-  private army(): void {
+  private army(dt: number): void {
     const { turn, picture } = this;
     const action = turn?.report.attackerAction;
     if (action === 'WITHDRAW' && turn) {
@@ -989,7 +1213,8 @@ export class SiegeView {
     if (picture.captured) return;
     const storming = action === 'STORM';
     const blocks = 6;
-    const each = Math.round(8 + picture.army * 42);
+    const full = crowdOf(picture.armyMen, 20_000);
+    const each = Math.round(8 + full * 66);
     for (let b = storming ? 3 : 0; b < blocks; b += 1) {
       const cx = -42 - Math.floor(b / 3) * 13;
       const cz = ((b % 3) - 1) * 26 + (b >= 3 ? 6 : 0);
@@ -1008,7 +1233,14 @@ export class SiegeView {
     }
     // Horsemen patrol round the castle; in a tight blockade there are more.
     const tight = action === 'BLOCKADE';
-    const riders = Math.round((tight ? 64 : 14) * Math.max(0.3, picture.army));
+    const riders = Math.min(
+      110,
+      Math.round((tight ? 64 : 14) * Math.max(0.3, full)),
+    );
+    // Archers behind the mantlets keep the defenders' heads down.
+    if (!storming && this.night < 0.6 && Math.random() < dt * 5) {
+      this.shoot(this.workFront() - 1.6, 1.4, WALL_X, this.castle.wallHeight);
+    }
     for (let i = 0; i < riders; i += 1) {
       const troop = Math.floor(i / 8);
       const lap =
@@ -1049,12 +1281,12 @@ export class SiegeView {
 
   private garrison(dt: number): void {
     const { picture, turn } = this;
-    const { particles } = this.stage;
     const fighting =
       turn?.report.attackerAction === 'STORM' ||
       turn?.report.attackerAction === 'BOMBARD';
     if (!picture.captured) {
-      const men = Math.round(8 + picture.garrison * 48);
+      const full = crowdOf(picture.garrisonMen, 5000);
+      const men = Math.min(64, Math.round(6 + full * 46));
       for (let i = 0; i < men; i += 1) {
         const spot = this.rampartSpot(i);
         if (this.gap(spot.z)) continue;
@@ -1071,10 +1303,19 @@ export class SiegeView {
           },
         );
       }
-      if (turn && turn.report.attackerAction === 'BOMBARD') {
-        if (Math.random() < dt * 1.7) this.answer();
+      this.reserves(full);
+      this.rampartGuns();
+      if (fighting && Math.random() < dt * 9) {
+        const spot = this.rampartSpot(Math.floor(Math.random() * 60));
+        this.shoot(spot.x - 1, spot.y + 1.5, this.workFront() - 6, 0, spot.z);
+      }
+      if (turn && picture.wallGuns > 0) {
+        const storm = turn.report.attackerAction === 'STORM';
+        const often = Math.min(3.2, 0.5 + picture.wallGuns * 0.06);
+        if (Math.random() < dt * often * (storm ? 1.4 : 1)) this.answer();
       }
     }
+    this.wreckage(dt);
     // Life in the yard: queues at the well, thinner as the siege bites.
     const people = Math.round(8 + picture.citizens * 46);
     const cheer = picture.captured ? 0 : turn ? 0.1 : 0.05;
@@ -1096,10 +1337,6 @@ export class SiegeView {
         },
       );
     });
-    if (this.shownWall < 45) {
-      const fire = 1.1 + (45 - this.shownWall) * 0.03;
-      particles.fire(WALL_X + 19, 4.8, -this.castle.half + 9, fire, dt);
-    }
   }
 
   /** Marches a column along x. `way` is +1 towards the castle. */
@@ -1140,7 +1377,13 @@ export class SiegeView {
     const act = Math.min(1, turn.clock / turn.main);
     if (report.attackerAction === 'STORM') this.storm(turn, act, dt);
     if (report.defenderAction === 'SORTIE') this.sortie(act, dt);
-    if (report.defenderAction === 'REPAIR') this.masons();
+    // Nobody lays stones while the breach is being stormed.
+    if (
+      report.defenderAction === 'REPAIR' &&
+      report.attackerAction !== 'STORM'
+    ) {
+      this.masons();
+    }
     if (report.defenderAction === 'CALL_RELIEF') {
       const ride = clamp01((turn.clock - turn.main) / (2.8 * turn.pace));
       const x = WALL_X - 6 - ride * 46;
@@ -1220,12 +1463,85 @@ export class SiegeView {
         },
       );
     }
-    const men = 210;
+    // Towers roll up to the wall and the ram works on the gate.
+    const roll = clamp01(t / 0.34);
+    const start = this.workFront() - 12;
+    for (let i = 0; i < this.towers(); i += 1) {
+      const z = half - 9 - i * 9;
+      const x = mix(start - i * 3, WALL_X - 5.4, roll);
+      this.put('siegeTower', x, 0, z, Math.PI / 2, this.ours);
+      for (let m = 0; m < 12; m += 1) {
+        // The crew pushes from behind, then climbs out onto the wall.
+        const over = clamp01((t - 0.38 - m * 0.022) / 0.1);
+        const alive = won || t < 0.74 || m % 3 === 0;
+        if (!alive) continue;
+        this.put(
+          'infantry',
+          over > 0 ? mix(x, WALL_X - 0.5 + (m % 3) * 0.6, over) : x - 3.4,
+          over > 0 ? height + (1 - over) * 1.2 : 0,
+          z + ((m % 6) - 2.5) * 0.75,
+          Math.PI / 2,
+          this.ours,
+          {
+            stride: this.clock * 7 + m,
+            gait: roll < 1 || (over > 0 && over < 1) ? 0.8 : 0.1,
+            strike: over >= 1 ? 0.95 : 0.3,
+            phase: this.clock * 7 + m * 1.7,
+          },
+        );
+      }
+    }
+    if (this.picture.week >= 1) {
+      const swing =
+        roll < 1 ? 0 : Math.max(0, Math.sin(this.clock * 3.4)) * 0.9;
+      const x = mix(start + 2, WALL_X - 9.6, roll) + swing;
+      this.put('batteringRam', x, 0, 0, Math.PI / 2, this.ours);
+      for (let m = 0; m < 10; m += 1) {
+        this.put(
+          'infantry',
+          x - 2.4 + Math.floor(m / 2) * 1.2,
+          0,
+          m % 2 ? 2.3 : -2.3,
+          Math.PI / 2,
+          this.ours,
+          { stride: this.clock * 7 + m, gait: roll < 1 ? 0.8 : 0.35 },
+        );
+      }
+      if (roll >= 1 && t < 0.8 && swing > 0.86 && Math.random() < dt * 14) {
+        this.stage.particles.stone(WALL_X - 3.4, 2, 0, -1, 0, 0.7);
+        this.stage.jolt(0.08);
+      }
+    }
+    // The garrison plugs the breach with shields for as long as it can.
+    if (this.shownWall < 72) {
+      for (let i = 0; i < 34; i += 1) {
+        const falls = 0.4 + chance(i, 31) * (won ? 0.4 : 1.6);
+        const x = WALL_X + 1.6 + Math.floor(i / 9) * 1.3;
+        const z = breach.z + ((i % 9) - 4) * 1.25;
+        if (t > falls) {
+          this.leaveBody(`breach${i}`, {
+            model: 'infantry',
+            x,
+            y: 0.3,
+            z,
+            yaw: i,
+            color: this.theirs,
+          });
+          continue;
+        }
+        this.put('infantry', x, 0.3, z, -Math.PI / 2, this.theirs, {
+          strike: t > 0.3 ? 0.95 : 0.15,
+          phase: this.clock * 7 + i * 1.3,
+        });
+      }
+    }
+    const men = Math.round(110 + crowdOf(this.picture.armyMen, 20_000) * 130);
     const open = this.shownWall < 72;
     for (let i = 0; i < men; i += 1) {
       const toBreach = open ? i % 5 < 3 : i % 9 === 0;
       const lane = lanes[i % lanes.length]!;
-      const wait = chance(i, 4) * 0.12;
+      // The breach is fed wave after wave; the ladders go up together.
+      const wait = chance(i, 4) * (toBreach && open ? 0.42 : 0.12);
       const x0 = -15 - (i % 9) * 1.5 - chance(i, 5) * 3;
       const z0 = (toBreach ? breach.z : lane * 0.8) + (chance(i, 6) - 0.5) * 26;
       const spread = (chance(i, 7) - 0.5) * (toBreach ? 9 : 5);
@@ -1318,7 +1634,14 @@ export class SiegeView {
           0.3,
         );
       }
-      if (Math.random() < dt * 1.6) this.answer();
+      if (Math.random() < dt * 7) {
+        this.shoot(
+          WALL_X - 1,
+          height + 1.4,
+          WALL_X - 16 - Math.random() * 14,
+          0,
+        );
+      }
     }
   }
 

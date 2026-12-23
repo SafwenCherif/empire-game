@@ -53,14 +53,36 @@ Every month `planMonth` (`treasury.ts`) works out a realm's month and
 
 ## Soldiers
 
-A soldier is always in exactly one place: the reserve in the capital, a field
-army, a garrison, or an army of an ally. `militaryOf` adds these up; nothing
-stores a total. Orders move men between pools and are refused if the men, guns or
-supplies do not exist. Allied contingents keep their own flag, their losses are
-counted for their own empire, and the survivors march home by themselves.
+A soldier is always at exactly one post: the capital's reserve, a city, a castle,
+a field army, or an army of an ally. `militaryOf` adds these up; nothing stores a
+total. The capital has no second garrison: its reserve defends it.
 
-Armies carry food, powder and arms. They tire on the road, recover in camp, and
-lose men when the wagons are empty. Reinforcements are convoys that need time.
+`mobilise.ts` is the one command post. `mobilise` calls soldiers and cannons from
+any number of posts to one goal: an army, a city, a castle, the capital, or a new
+army at a muster point. All calls are checked first, so either every column sets
+out or none does. The men travel real roads as columns (`role: 'COLUMN'`) and join
+up on arrival. Splitting, merging, renaming, choosing the main army, spreading
+garrisons and sending borrowed garrisons back all build on it.
+
+- **Main army and ruler:** one army is the main one. The ruler leads one army at a
+  time and has to ride to it.
+- **On the road:** a marching army can be halted or given a new order. It turns off
+  at the last place it passed and needs the time to get back.
+- **Help in time:** a battle lasts up to two days (`battleDays`). Columns that come
+  in before it ends take part, on both sides.
+- **Supplies:** columns take food, powder and arms from the store they leave.
+  Inside the realm the central granaries feed armies; abroad they live from their
+  wagons.
+- **Winter** (December to February) slows every road, raises what men eat and wears
+  down anyone in the open.
+
+## What the economy arms
+
+Recruits need money, willing people and room below the limit the land supports.
+Cannons need money, foundries (mines and workshops, `foundryCapacity`) and enough
+soldiers to serve them. Soldiers away from home cost a third more, shown as the
+cost of war. Everything gathers in the capital. Great parks of artillery help less
+and less per gun (`gunScaleFor`).
 
 ## War as a campaign
 
@@ -75,6 +97,9 @@ rest, send for reinforcements, go home, or negotiate.
   fallen.
 - Taking a city moves only what is in that city. A capital also loses 30% of the
   central stores, and its court flees to the next city.
+- Beaten defenders do not vanish (`retreat.ts`). The survivors shut themselves up in
+  their castle, as far as there is room, or march to another friendly place, or
+  both. The player decides for his own; other rulers use `planRetreat`.
 - An army that camps at a castle has to be beaten before the castle can be
   besieged, and an army can break a siege in the field.
 - When the last city and castle are gone, the realm is annexed: what is left of
@@ -87,6 +112,13 @@ A castle has an owner of its own. It keeps 70% of its region's soldiers, gold,
 food, powder and guns; the city keeps 30% (`cityShare`). Sieges use the engine in
 `siege.ts` with the real garrison and army, week by week on the world's clock.
 
+When a siege begins, by the player or against him, the game asks at once whether he
+wants to command it in 3D. He can lead either side. A castle has limited room
+(`castleRoom`); a crowded one eats and drinks its stores faster and falls ill. Its
+cellars are filled from the realm's granaries, and the guns on its walls need
+powder. An intact wall is much harder to storm than a breach (`escalade`). A
+garrison that surrenders under a white flag marches home without its guns.
+
 ## Friends
 
 Friendship runs from 0 to 100. Envoys and gifts raise it, at a price and with a
@@ -98,7 +130,7 @@ truce of a year.
 ## The other rulers
 
 `ai.ts` gives the same orders as the player and pays the same prices: monthly
-policy, garrisons, courting neighbours, declaring war where the odds and the
+policy, garrisons, gathering a defence from several posts, courting neighbours, declaring war where the odds and the
 friendship allow it, answering threats, relieving sieges and making peace.
 Difficulty changes only the player's first army and how bold the neighbours are.
 

@@ -174,6 +174,73 @@ export function Slider({
   );
 }
 
+/**
+ * How many out of so many: a slider, a number to type, and quick shares. Used
+ * wherever soldiers, cannons or supplies change places.
+ */
+export function Amount({
+  label,
+  value,
+  max,
+  step = 1,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  max: number;
+  step?: number;
+  disabled?: boolean;
+  onChange: (value: number) => void;
+}) {
+  const set = (next: number): void =>
+    onChange(Math.max(0, Math.min(max, Math.floor(next) || 0)));
+  const share = max > 0 ? (value / max) * 100 : 0;
+  return (
+    <div className="g-amount">
+      <span>{label}</span>
+      <input
+        type="range"
+        aria-label={label}
+        min={0}
+        max={max}
+        step={step}
+        value={value}
+        disabled={disabled || max <= 0}
+        style={{ '--fill': `${share}%` } as React.CSSProperties}
+        onChange={(event) => {
+          const next = Number(event.currentTarget.value);
+          // The last notch always means everybody.
+          set(max - next < step ? max : next);
+        }}
+      />
+      <input
+        type="number"
+        aria-label={`${label}, exact number`}
+        min={0}
+        max={max}
+        value={value}
+        disabled={disabled || max <= 0}
+        onChange={(event) => set(Number(event.currentTarget.value))}
+      />
+      <em>of {count(max)}</em>
+      <div role="group" aria-label={`Share of the ${label.toLowerCase()}`}>
+        {[0, 25, 50, 75, 100].map((part) => (
+          <button
+            key={part}
+            type="button"
+            disabled={disabled || max <= 0}
+            aria-pressed={value === Math.floor((max * part) / 100)}
+            onClick={() => set((max * part) / 100)}
+          >
+            {part}%
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function Choice<T extends string>({
   label,
   value,

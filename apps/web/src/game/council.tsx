@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { adviceFor, formatDate, type Advice } from '@empire/domain';
+import { defend } from './command.js';
 import { ui, useGame } from './store.js';
 
 const run = (go: Advice['go']): void => {
@@ -7,7 +8,10 @@ const run = (go: Advice['go']): void => {
   else if (go.kind === 'PANEL') ui.openPanel(go.panel);
   else if (go.kind === 'REALM') {
     ui.select({ kind: 'REALM', id: go.id }, true);
-  } else ui.select({ kind: go.kind, id: go.id }, true);
+  } else if (go.kind === 'SIEGE') {
+    ui.scene({ kind: 'SIEGE', castleId: go.id });
+  } else if (go.kind === 'DEFEND') defend(go.armyId);
+  else ui.select({ kind: go.kind, id: go.id }, true);
 };
 
 /** Always on screen: what could be done next, and why. */

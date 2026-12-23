@@ -1492,3 +1492,273 @@
     animation: none;
   }
 }
+
+/* ---------- Command windows ---------- */
+.g-command {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(260px, 1fr);
+  gap: 26px;
+  align-items: start;
+}
+
+.g-command-side {
+  position: sticky;
+  top: 0;
+  display: grid;
+  gap: 7px;
+}
+
+.g-command-side h3:not(:first-child) {
+  margin-top: 8px;
+}
+
+.g-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.g-quick button,
+.g-card-orders button {
+  padding: 5px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 3px;
+  background: var(--raised);
+  font-size: 13px;
+}
+
+.g-quick button:hover,
+.g-card-orders button:hover {
+  border-color: var(--gold);
+}
+
+.g-source {
+  padding: 8px 10px;
+  border-left: 3px solid transparent;
+  border-bottom: 1px solid var(--edge);
+}
+
+.g-source-open {
+  border-left-color: var(--gold);
+  background: rgba(230, 189, 102, 0.07);
+}
+
+.g-source-head {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto 92px 88px;
+  gap: 10px;
+  align-items: center;
+}
+
+.g-source-head strong,
+.g-source-head small {
+  display: block;
+  font-weight: 600;
+}
+
+.g-source-head small {
+  color: var(--soft);
+  font-weight: 400;
+  font-size: 12.5px;
+}
+
+.g-source-head > b {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.g-source-head em {
+  color: var(--soft);
+  font-style: normal;
+  font-size: 13px;
+}
+
+.g-source-head em.g-blocked {
+  grid-column: 4 / 6;
+}
+
+.g-source-head em.g-bad {
+  color: var(--red);
+}
+
+.g-source-head .g-button {
+  padding: 5px 8px;
+}
+
+.g-amount {
+  display: grid;
+  grid-template-columns: 62px minmax(80px, 1fr) 92px auto;
+  gap: 4px 10px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.g-amount em {
+  color: var(--soft);
+  font-style: normal;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.g-amount input[type='range'] {
+  width: 100%;
+  accent-color: var(--gold);
+}
+
+.g-amount > div {
+  display: flex;
+  grid-column: 2 / 5;
+  gap: 4px;
+}
+
+.g-amount > div button {
+  padding: 1px 8px;
+  border: 1px solid var(--edge);
+  border-radius: 3px;
+  background: none;
+  color: var(--soft);
+  font-size: 12px;
+}
+
+.g-amount > div button[aria-pressed='true'] {
+  border-color: var(--gold);
+  color: var(--text);
+}
+
+.g input[type='number'],
+.g input[type='text'],
+.g-rename input,
+.g-select {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--edge);
+  border-radius: 3px;
+  background: var(--ink);
+  color: var(--text);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.g-name {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0;
+  color: var(--soft);
+  font-size: 13px;
+}
+
+.g-rename {
+  display: flex;
+  gap: 6px;
+}
+
+.g-inspector header h2 .g-link {
+  font-size: 12.5px;
+  font-family: inherit;
+}
+
+.g-garrisons input[type='number'] {
+  width: 104px;
+}
+
+.g-garrisons th small,
+.g-places th small {
+  display: block;
+  font-weight: 400;
+}
+
+.g-places .g-link {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.g-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.g-figures.g-two {
+  grid-template-columns: 1fr 1fr;
+}
+
+.g-army-card {
+  margin-bottom: 8px;
+}
+
+.g-army-card .g-card {
+  width: 100%;
+  margin-bottom: 0;
+}
+
+.g-army-card .g-card > small {
+  color: var(--soft);
+}
+
+.g-card-orders {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px 0 0;
+}
+
+.g-castle-card {
+  margin-bottom: 8px;
+}
+
+.g-callout {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+  margin: 14px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--gold);
+  border-radius: 4px;
+  background: rgba(230, 189, 102, 0.09);
+}
+
+.g-callout > .g-icon {
+  width: 24px;
+  height: 24px;
+  color: var(--gold);
+}
+
+.g-choose {
+  position: absolute;
+  z-index: 25;
+  width: 250px;
+  padding: 5px;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  background: var(--base);
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.5);
+}
+
+@media (max-width: 860px) {
+  .g-command {
+    grid-template-columns: 1fr;
+  }
+
+  .g-command-side {
+    position: static;
+  }
+
+  .g-source-head {
+    grid-template-columns: 20px minmax(0, 1fr) auto;
+  }
+
+  .g-amount {
+    grid-template-columns: 62px minmax(0, 1fr) 80px;
+  }
+
+  .g-amount em {
+    display: none;
+  }
+
+  .g-amount > div {
+    grid-column: 1 / 4;
+  }
+}

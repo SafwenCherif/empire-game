@@ -1,43 +1,57 @@
+import { useState } from 'react';
 import {
   answer,
-  armiesOf,
   armyCannons,
   armySoldiers,
   ARMY_STAT_KEYS,
   callOffAttack,
   coverIn,
   decideMatter,
-  defendersOf,
   findMatter,
-  findRoute,
   formatDate,
+  hostileCastles,
   judgeArmy,
   makePeace,
   militaryOf,
-  orderMove,
+  orderRetreat,
   PEACE_TEXT,
-  raiseArmy,
+  planRetreat,
   reachableProvinces,
   relationOf,
   resolveByEngine,
-  scoutDefence,
+  retreatOptions,
   sendHome,
   settleBattle,
   sidesOf,
+  siegeOutlook,
   signAlliance,
   strengthOfPools,
-  suggestSupplies,
-  travelDays,
+  weeksInside,
   winChance,
   yieldCity,
   type BattleReport,
   type Decision,
   type DefenderPool,
   type GameState,
+  type RetreatPlan,
 } from '@empire/domain';
+import { defenceGoal, Mobilise } from './command.js';
 import { NextTargets } from './inspector.js';
 import { act, change, closeCampaign, ui, useGame, useStore } from './store.js';
-import { Modal, Order, Row, Swatch, chance, count, plural } from './ui.js';
+import {
+  Amount,
+  Icon,
+  Meter,
+  Modal,
+  Order,
+  Row,
+  Slider,
+  Swatch,
+  chance,
+  count,
+  percent,
+  plural,
+} from './ui.js';
 
 /** The one open question. The clock waits until it has an answer. */
 export function Decisions() {
@@ -68,6 +82,10 @@ export function Decisions() {
       ) : (
         <Gone id={decision.id} />
       );
+    case 'SIEGE':
+      return <SiegeCall key={decision.id} decision={decision} />;
+    case 'RETREAT':
+      return <RetreatCall key={decision.id} decision={decision} />;
     case 'WAR_DECLARED':
       return <WarDeclared key={decision.id} decision={decision} />;
     case 'PEACE_OFFER':
@@ -289,6 +307,8 @@ function ReportView({
     report.attackerId === me ? report.defenderId : report.attackerId;
   const enemy = game.realms[enemyId]!;
   const targets = reachableProvinces(game, me);
+  const held =
+    report.captured === 'CITY' && won ? hostileCastles(game, place)[0] : null;
   const spoils = Object.entries(report.spoils).filter(
     ([, value]) => value >= 1,
   );
@@ -388,6 +408,30 @@ function ReportView({
           </ul>
         </section>
       </div>
+      {held && army ? (
+        <section className="g-callout">
+          <Icon name="castle" />
+          <p>
+            <strong>{held.name} still holds out</strong> with about{' '}
+            {count(Math.round(held.garrison.soldiers / 100) * 100)} soldiers.{' '}
+            {siegeOutlook(game, held.id, armySoldiers(army)).text}
+          </p>
+          <Order
+            main
+            onClick={() => {
+              done();
+              ui.dialog({
+                kind: 'ATTACK',
+                provinceId: place.id,
+                castleId: held.id,
+                armyId: army.id,
+              });
+            }}
+          >
+            Besiege it now
+          </Order>
+        </section>
+      ) : null}
       <section className="g-next">
         <h3>What now?</h3>
         {army ? (
@@ -406,7 +450,10 @@ function ReportView({
                 note="Real soldiers and supplies from your capital or your allies."
                 onClick={() => {
                   done();
-                  ui.dialog({ kind: 'REINFORCE', armyId: army.id });
+                  ui.dialog({
+                    kind: 'MOBILISE',
+                    goal: { kind: 'ARMY', id: army.id },
+                  });
                 }}
               >
                 Send for reinforcements
@@ -473,140 +520,279 @@ function ReportView({
 
 // ------------------------------------------------------------ other matters
 
+/** An enemy army is on its way: gather whoever can still get there. */
 function Threat({ decision }: { decision: Of<'THREAT'> }) {
   const game = useGame();
-  const me = game.realms[game.playerId]!;
-  const army = game.armies[decision.armyId]!;
-  const mission = army.mission!;
-  const city = game.provinces[decision.provinceId]!;
-  const enemy = game.realms[army.realmId]!;
-  const soldiers = armySoldiers(army);
-  const castle = mission.castleId ? game.castles[mission.castleId]! : null;
-  const goal = castle?.name ?? city.name;
-  const atCapital = !castle && me.capitalId === city.id;
-  const defence = scoutDefence(game, city.id);
-  const here = defendersOf(game, city).reduce(
-    (sum, pool) => sum + pool.troops.soldiers,
-    0,
+  const goal = defenceGoal(game, decision.armyId);
+  if (!goal) return <Gone id={decision.id} />;
+  const atCapital =
+    goal.kind === 'MUSTER' &&
+    goal.provinceId === game.realms[game.playerId]!.capitalId;
+  return (
+    <Mobilise
+      goal={goal}
+      threatId={decision.armyId}
+      cancel={atCapital ? 'The capital is ready' : 'Trust the garrison'}
+      onClose={() => close(decision.id)}
+    />
   );
-  const helpers = {
-    soldiers: Math.floor((me.reserve.soldiers * 0.7) / 50) * 50,
-    cannons: Math.floor(me.reserve.cannons * 0.7),
-  };
-  const route =
-    me.capitalId && !atCapital
-      ? findRoute(game, me.id, me.capitalId, city.id)
-      : null;
-  const days = route
-    ? travelDays(route, helpers.soldiers, helpers.cannons, 'FORCED')
-    : 0;
-  const left = mission.arriveDay - game.day;
-  const near = armiesOf(game, me.id)
-    .filter(
-      (entry) => entry.status === 'CAMPED' && entry.provinceId !== city.id,
-    )
-    .flatMap((entry) => {
-      const road = findRoute(game, me.id, entry.provinceId, city.id);
-      if (!road) return [];
-      const time = travelDays(
-        road,
-        armySoldiers(entry),
-        armyCannons(entry),
-        'FORCED',
-      );
-      return time <= left ? [{ entry, time }] : [];
-    });
-  const strength = judgeArmy(game, army).strength;
+}
+
+/** A siege has begun, by the player or against him: go there or delegate. */
+function SiegeCall({ decision }: { decision: Of<'SIEGE'> }) {
+  const game = useGame();
+  const me = game.playerId;
+  const { castleId } = decision;
+  const siege = game.sieges[castleId];
+  const army = siege ? game.armies[siege.armyId] : undefined;
+  if (!siege || !army) return <Gone id={decision.id} />;
+  const castle = game.castles[castleId]!;
+  const attacking = army.realmId === me;
+  const enemy = game.realms[attacking ? castle.ownerId : army.realmId]!;
+  const { engine } = siege;
+  const men = castle.garrison.soldiers;
   return (
     <Modal
+      wide
       kicker={formatDate(game.day, true)}
       title={
-        castle
-          ? `${enemy.name} marches to besiege ${goal}`
-          : `${enemy.name} marches on ${goal}`
+        attacking
+          ? `Your army surrounds ${castle.name}`
+          : `${enemy.name} surrounds ${castle.name}`
       }
       footer={
-        <Order main onClick={() => close(decision.id)}>
-          {atCapital ? 'We are ready' : 'Trust the garrison'}
-        </Order>
+        <>
+          <Order
+            note={
+              attacking
+                ? 'The siege goes on week by week with the clock. You can go there at any time.'
+                : 'The garrison defends itself. You can go there at any time.'
+            }
+            onClick={() => close(decision.id)}
+          >
+            Leave it to the officers
+          </Order>
+          <Order
+            main
+            note="Go to the castle and give the orders yourself, in 3D."
+            onClick={() => {
+              close(decision.id);
+              ui.scene({ kind: 'SIEGE', castleId });
+            }}
+          >
+            {attacking ? 'Command the siege' : 'Command the defence'}
+          </Order>
+        </>
       }
     >
-      <Row label="Enemy army">
-        about {count(Math.round(soldiers / 100) * 100)} soldiers,{' '}
-        {armyCannons(army)} cannons
-      </Row>
-      <Row label="They arrive">
-        {formatDate(mission.arriveDay, true)}, in {plural(left, 'day')}
-      </Row>
-      <Row label={`Defenders in ${goal}`}>
-        {count(castle ? castle.garrison.soldiers : here)}
-      </Row>
+      <div className="g-columns">
+        <section>
+          <h3>{attacking ? 'Your army' : enemy.name}</h3>
+          <Row label="Soldiers">
+            {attacking ? '' : 'about '}
+            {count(
+              attacking
+                ? armySoldiers(army)
+                : Math.round(armySoldiers(army) / 100) * 100,
+            )}
+          </Row>
+          <Row label="Cannons">{armyCannons(army)}</Row>
+          {attacking ? (
+            <>
+              <Row label="Food">{Math.floor(engine.supply)} weeks</Row>
+              <Row label="Gunpowder">{count(army.powder)}</Row>
+            </>
+          ) : null}
+        </section>
+        <section>
+          <h3>{castle.name}</h3>
+          <Row label="Defenders">
+            {attacking ? 'about ' : ''}
+            {count(attacking ? Math.round(men / 100) * 100 : men)}
+          </Row>
+          <Row label="Cannons on the walls">{castle.garrison.cannons}</Row>
+          <Row label="Wall standing">{percent(castle.wall)}</Row>
+          <Meter value={castle.wall} tone="cream" />
+          <Row label="Food in the cellars">
+            {attacking ? 'about ' : ''}
+            {Math.max(0, Math.round(engine.garrisonFood))} weeks
+          </Row>
+          <Row label="Water">
+            {attacking ? 'about ' : ''}
+            {Math.max(0, Math.round(engine.garrisonWater))} weeks
+          </Row>
+        </section>
+      </div>
+      <p>
+        {attacking
+          ? siegeOutlook(game, castleId, armySoldiers(army)).text
+          : 'An army of yours can break the siege in the field: open the castle on the map to send one.'}{' '}
+        {men > 0
+          ? 'A crowded castle eats its stores faster than a small garrison.'
+          : ''}
+      </p>
+    </Modal>
+  );
+}
+
+/** A city is lost, but its defenders live: where do they go? */
+function RetreatCall({ decision }: { decision: Of<'RETREAT'> }) {
+  const game = useGame();
+  const options = retreatOptions(game, decision.armyId);
+  const [plan, setPlan] = useState<RetreatPlan>(() =>
+    planRetreat(game, decision.armyId),
+  );
+  if (!options) return <Gone id={decision.id} />;
+  const { army, castle, soldiers, cannons, shut, refuges } = options;
+  const me = game.playerId;
+  const city = game.provinces[decision.provinceId]!;
+  const most = shut ? 0 : Math.min(options.room, soldiers);
+  const inside = Math.min(plan.inside.soldiers, most);
+  const guns = inside > 0 ? Math.min(plan.inside.cannons, cannons) : 0;
+  const leaving = soldiers - inside;
+  const refuge =
+    refuges.find(
+      (entry) =>
+        entry.kind === plan.refuge?.kind && entry.id === plan.refuge.id,
+    ) ?? refuges[0];
+  const share = leaving > 0 ? plan.supplies : 1;
+  const food = castle
+    ? weeksInside(
+        castle.store.food + army.food * share,
+        castle.garrison.soldiers + inside,
+      )
+    : 0;
+  return (
+    <Modal
+      wide
+      kicker={`${city.name}, ${formatDate(game.day, true)}`}
+      title={`${count(soldiers)} of your soldiers got away`}
+      footer={
+        <>
+          <Order
+            note="As many inside as walls and cellars can keep for three months."
+            onClick={() => setPlan(planRetreat(game, decision.armyId))}
+          >
+            Ask the officers for a plan
+          </Order>
+          <Order
+            main
+            onClick={() => {
+              const result = act((state) =>
+                orderRetreat(state, me, decision.armyId, {
+                  inside: { soldiers: inside, cannons: guns },
+                  supplies: share,
+                  refuge: refuge ? { kind: refuge.kind, id: refuge.id } : null,
+                }),
+              );
+              if (result.ok) close(decision.id);
+            }}
+          >
+            Give the order
+          </Order>
+        </>
+      }
+    >
+      <p>
+        {city.name} is in enemy hands, but its defenders are not beaten for
+        good. They saved {count(cannons)} cannons, {count(army.food)} food and{' '}
+        {count(army.powder)} gunpowder.
+      </p>
+      <div className="g-columns">
+        <section>
+          <h3>{castle ? `Into ${castle.name}` : 'No castle here'}</h3>
+          {castle && !shut ? (
+            <>
+              <Row label="Garrison already inside">
+                {count(castle.garrison.soldiers)}
+              </Row>
+              <Row label="Room for">{count(options.room)} more</Row>
+              <Amount
+                label="Soldiers"
+                value={inside}
+                max={most}
+                step={50}
+                onChange={(next) =>
+                  setPlan({
+                    ...plan,
+                    inside: { ...plan.inside, soldiers: next },
+                  })
+                }
+              />
+              <Amount
+                label="Cannons"
+                value={guns}
+                max={inside > 0 ? cannons : 0}
+                onChange={(next) =>
+                  setPlan({
+                    ...plan,
+                    inside: { ...plan.inside, cannons: next },
+                  })
+                }
+              />
+              {leaving > 0 ? (
+                <Slider
+                  label="Food, powder and arms taken inside"
+                  value={Math.round(plan.supplies * 100)}
+                  max={100}
+                  step={5}
+                  display={percent(plan.supplies * 100)}
+                  onChange={(value) =>
+                    setPlan({ ...plan, supplies: value / 100 })
+                  }
+                />
+              ) : null}
+              <Row
+                label="Food inside lasts"
+                tone={food < 6 ? 'bad' : food > 12 ? 'good' : 'dim'}
+              >
+                {plural(Math.floor(food), 'week')}
+              </Row>
+            </>
+          ) : (
+            <p className="g-blocked">{shut}</p>
+          )}
+        </section>
+        <section>
+          <h3>Away from here</h3>
+          <Row label="Soldiers who march away">{count(leaving)}</Row>
+          <Row label="Cannons with them">{count(cannons - guns)}</Row>
+          {refuges.map((entry) => (
+            <button
+              key={entry.kind + entry.id}
+              className="g-line"
+              aria-pressed={entry === refuge}
+              onClick={() =>
+                setPlan({ ...plan, refuge: { kind: entry.kind, id: entry.id } })
+              }
+            >
+              <Icon name={entry.kind === 'CASTLE' ? 'castle' : 'city'} />
+              <span>
+                {entry.name}
+                <small>
+                  {entry.capital
+                    ? 'Your capital: they join the reserve'
+                    : `${count(entry.km)} km`}
+                </small>
+              </span>
+              <b>{plural(entry.days, 'day')}</b>
+            </button>
+          ))}
+          {refuges.length === 0 ? (
+            <p className="g-blocked">
+              You hold no other city. Whoever stays outside the castle goes home
+              for good.
+            </p>
+          ) : null}
+        </section>
+      </div>
       {castle ? (
-        <p>
-          A castle can hold out for months. An army camped in {city.name} stops
-          the enemy before the siege begins; one sent later can still break it.
+        <p className="g-dim">
+          While the castle holds, the enemy loses a fifth of what the city earns
+          and you keep a foothold to come back from. Until it is surrounded you
+          can still send men in or call them out.
         </p>
-      ) : (
-        <Row
-          label="They would hold"
-          tone={winChance(defence.strength, strength) > 0.5 ? 'good' : 'bad'}
-        >
-          {chance(winChance(defence.strength, strength))} of such attacks
-        </Row>
-      )}
-      {atCapital ? (
-        <p>
-          This is your capital: the whole reserve of{' '}
-          {count(me.reserve.soldiers)} soldiers will fight for it.
-        </p>
-      ) : (
-        <Order
-          blocked={
-            !route
-              ? 'No road from the capital is open.'
-              : helpers.soldiers < 300
-                ? 'The reserve is too small to help.'
-                : days > left
-                  ? `Even on a forced march the reserve needs ${days} days.`
-                  : null
-          }
-          note={
-            route && route.km > 0
-              ? `A forced march of ${plural(days, 'day')}. They arrive tired, but in time.`
-              : 'They camp outside the walls at once and bar the way.'
-          }
-          onClick={() => {
-            const result = act((state) => {
-              const raised = raiseArmy(state, me.id, {
-                ...helpers,
-                ...suggestSupplies(me, helpers.soldiers, helpers.cannons, 2),
-                pace: 'FORCED',
-              });
-              if (!raised.ok) return raised;
-              return orderMove(state, raised.value.id, city.id);
-            }, 'The reserve is on the road.');
-            if (result.ok) close(decision.id);
-          }}
-        >
-          Send {count(helpers.soldiers)} soldiers and {helpers.cannons} cannons
-          from the capital
-        </Order>
-      )}
-      {near.map(({ entry, time }) => (
-        <Order
-          key={entry.id}
-          note={`${count(armySoldiers(entry))} soldiers, there in ${time} days.`}
-          onClick={() => {
-            const result = act((state) => {
-              state.armies[entry.id]!.pace = 'FORCED';
-              return orderMove(state, entry.id, city.id);
-            }, `The ${entry.name} turns towards ${city.name}.`);
-            if (result.ok) close(decision.id);
-          }}
-        >
-          Send the {entry.name}
-        </Order>
-      ))}
+      ) : null}
     </Modal>
   );
 }
