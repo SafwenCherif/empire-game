@@ -152,6 +152,8 @@ export interface MonthLedger {
   /** Money that really left the treasury. */
   spent: {
     upkeep: number;
+    /** Extra pay of the soldiers who are away from home. */
+    war: number;
     recruits: number;
     cannons: number;
     equipment: number;
@@ -218,6 +220,8 @@ export interface Realm {
   history: HistoryPoint[];
   /** 0.5-1.5: how eagerly the computer seeks war. */
   ambition: number;
+  /** The ruler is on his way to take command of another army. */
+  ride?: { armyId: string; arriveDay: number } | null;
 }
 
 /** Soldiers in an army who belong to one empire. */
@@ -255,7 +259,20 @@ export interface Mission {
   naval: boolean;
 }
 
-export type ArmyStatus = 'CAMPED' | 'MARCHING' | 'SIEGE' | 'BATTLE';
+export type ArmyStatus =
+  | 'CAMPED'
+  | 'MARCHING'
+  | 'SIEGE'
+  | 'BATTLE'
+  /** Beaten out of a city: its ruler decides where the survivors go. */
+  | 'RETREAT';
+
+/** A place where soldiers of an empire stand, and can be called from. */
+export type Post =
+  | { kind: 'CAPITAL' }
+  | { kind: 'CITY'; id: string }
+  | { kind: 'CASTLE'; id: string }
+  | { kind: 'ARMY'; id: string };
 
 export interface FieldArmy {
   id: string;
@@ -281,6 +298,15 @@ export interface FieldArmy {
   warId: string | null;
   /** Soldiers it set out with, to judge how worn down it is. */
   startSoldiers: number;
+  /**
+   * The empire's main army, or a column that only brings men from one place
+   * to another. Everything else is an ordinary field army.
+   */
+  role?: 'MAIN' | 'COLUMN';
+  /** Columns called to the same place join up into one army there. */
+  musterId?: string;
+  /** Garrisons its men were called from, so they can be sent back. */
+  origins?: Record<string, Troops>;
 }
 
 export type StageKind =
@@ -349,6 +375,8 @@ export interface ActiveSiege {
   /** What the besiegers do each week when nobody commands them in person. */
   standingOrder: 'STAFF' | 'BOMBARD' | 'BLOCKADE' | 'STORM' | 'HOLD';
   lastNotes: string[];
+  /** The player lets this castle's garrison call on his reserve. */
+  callReserve?: boolean;
   /** The player commands it in person: the clock leaves it alone. */
   commanded?: boolean;
 }
@@ -408,6 +436,10 @@ export type Decision =
   | { id: string; kind: 'REPORT'; reportId: string }
   | { id: string; kind: 'THREAT'; armyId: string; provinceId: string }
   | { id: string; kind: 'WAR_DECLARED'; warId: string }
+  /** A siege by the player, or of one of his castles, has begun. */
+  | { id: string; kind: 'SIEGE'; castleId: string }
+  /** Survivors of a lost city wait to hear where to go. */
+  | { id: string; kind: 'RETREAT'; armyId: string; provinceId: string }
   | {
       id: string;
       kind: 'PEACE_OFFER';
@@ -537,6 +569,13 @@ export function formatDate(day: number, withDay = false): string {
   const month = `${MONTH_NAMES[date.month]} ${date.year}`;
   return withDay ? `${date.day} ${month}` : month;
 }
+
+export type SeasonName = 'Spring' | 'Summer' | 'Autumn' | 'Winter';
+export const seasonOf = (day: number): SeasonName =>
+  (['Spring', 'Summer', 'Autumn', 'Winter'] as const)[
+    Math.floor(((dateOf(day).month + 10) % 12) / 3)
+  ]!;
+export const isWinter = (day: number): boolean => seasonOf(day) === 'Winter';
 
 export const months = (count: number): number =>
   count * WORLD_RULES.daysPerMonth;
@@ -673,6 +712,23 @@ export const isFriendlyGround = (
   const owner = state.provinces[provinceId]!.ownerId;
   return owner === realmId || areAlliedRealms(state, owner, realmId);
 };
+
+/**
+ * Where the soldiers of a city really stand. The capital has no garrison of
+ * its own: the reserve is there, and defends it as one body.
+ */
+export const cityTroops = (state: GameState, province: Province): Troops => {
+  const owner = state.realms[province.ownerId]!;
+  return owner.capitalId === province.id ? owner.reserve : province.garrison;
+};
+
+/** Joins the garrison of a (new) capital to the reserve. */
+export function foldCapital(state: GameState, realm: Realm): void {
+  if (!realm.capitalId) return;
+  const { garrison } = state.provinces[realm.capitalId]!;
+  moveTroops(garrison, realm.reserve, 'soldiers');
+  moveTroops(garrison, realm.reserve, 'cannons');
+}
 
 export const armySoldiers = (army: FieldArmy): number =>
   army.contingents.reduce((sum, entry) => sum + entry.soldiers, 0);

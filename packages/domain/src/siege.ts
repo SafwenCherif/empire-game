@@ -47,6 +47,8 @@ export const CASTLE_GUNS: Readonly<Record<CastleTier, number>> = {
 };
 
 export const SIEGE_MAX_ROUNDS = 40;
+/** Powder one gun on the walls uses in a week. */
+export const POWDER_ON_WALLS = 6;
 export const MAX_SIEGE_SOLDIERS = 300;
 export const MAX_SIEGE_CANNONS = 200;
 
@@ -102,6 +104,10 @@ export interface GarrisonSetup {
   wall: number;
   /** Soldiers outside who could come to the rescue. */
   relief: number;
+  /** Most soldiers the castle has room and wells for. */
+  room?: number;
+  /** Powder for the guns on the walls. */
+  powder?: number;
 }
 
 export interface PendingReinforcement {
@@ -179,6 +185,12 @@ export interface SiegeState {
   reliefPool: number | null;
   /** Men who already came in from outside. */
   reliefUsed: number;
+  /** Weeks a relief army needs to get here (3 when nobody has worked it out). */
+  reliefWeeks?: number;
+  /** Most soldiers the castle has room for. */
+  room?: number;
+  /** Powder left for the guns on the walls. Without it they stay silent. */
+  garrisonPowder?: number;
   log: { round: number; text: string }[];
 }
 
@@ -373,7 +385,11 @@ export function createSiege(setup: SiegeSetup): SiegeState {
   const siteHash = hashSeed(`site|${castle.id}`);
   const waterFactor = 0.75 + 0.5 * ((siteHash % 1000) / 1000);
   const foodFactor = 0.85 + 0.3 * (((siteHash >>> 10) % 1000) / 1000);
-  const water = Math.round(GARRISON_WATER[castle.tier] * waterFactor);
+  // The same wells last a crowd half as long as a small guard.
+  const crowd = real?.room
+    ? clamp(1.25 - (0.8 * garrison) / real.room, 0.45, 1.2)
+    : 1;
+  const water = Math.round(GARRISON_WATER[castle.tier] * waterFactor * crowd);
   const state: SiegeState = {
     castle,
     year: setup.year,
@@ -415,11 +431,13 @@ export function createSiege(setup: SiegeSetup): SiegeState {
     garrisonCannons: real?.cannons ?? CASTLE_GUNS[castle.tier],
     reliefPool: real ? Math.round(real.relief) : null,
     reliefUsed: 0,
+    ...(real?.room === undefined ? {} : { room: real.room }),
+    ...(real?.powder === undefined ? {} : { garrisonPowder: real.powder }),
     log: [],
   };
   log(
     state,
-    `${lead?.name ?? 'The besiegers'} encamp before ${castle.name} with ${Math.round(men / 1000)}k men and ${cannons} cannons.`,
+    `${lead ? `${lead.name} encamps` : 'The besiegers encamp'} before ${castle.name} with ${men < 1000 ? Math.round(men) : `${Math.round(men / 1000)}k`} men and ${cannons} cannons.`,
   );
   return state;
 }
@@ -478,6 +496,13 @@ export function garrisonFitness(state: SiegeState): number {
   );
 }
 
+/**
+ * How much harder it is to climb a wall that still stands than to rush a
+ * breach. Campaigns use it, so that guns and patience are worth their price.
+ */
+export const escalade = (wall: number): number =>
+  1 + (1.1 * Math.max(0, wall - 45)) / 55;
+
 function assaultStrengths(
   state: SiegeState,
   weather: Weather,
@@ -491,7 +516,8 @@ function assaultStrengths(
     state.garrisonMen *
     garrisonFitness(state) *
     resistance(state) *
-    (0.3 + state.wall / 60);
+    (0.3 + state.wall / 60) *
+    (state.room ? escalade(state.wall) : 1);
   return { strength, defence };
 }
 
@@ -500,7 +526,8 @@ export function assaultChance(state: SiegeState): number {
   const { strength, defence } = assaultStrengths(state, state.weather);
   if (defence <= 0) return 1;
   const ratio = strength / defence;
-  return clamp((ratio * 1.2 - 1) / (ratio * 0.4), 0, 1);
+  // No storm is ever quite certain in a campaign.
+  return clamp((ratio * 1.2 - 1) / (ratio * 0.4), 0, state.room ? 0.95 : 1);
 }
 
 function attackerPower(state: SiegeState): number {
@@ -733,7 +760,7 @@ export function playRound(
     if (state.reliefPool !== null && state.reliefPool < 1) {
       report.notes.push('No army is left outside to call for relief.');
     } else if (state.reliefArrivesRound === null) {
-      state.reliefArrivesRound = state.round + 3;
+      state.reliefArrivesRound = state.round + (state.reliefWeeks ?? 3);
       report.notes.push(
         'Riders slip through the lines to call for a relief army.',
       );
@@ -770,6 +797,34 @@ export function playRound(
     state.attackerMen -= harass;
     state.attackerDead += harass;
     report.attackerLosses += harass;
+  }
+
+  // The guns on the walls answer for as long as there is powder.
+  const load = state.garrisonCannons * POWDER_ON_WALLS;
+  if (
+    (state.garrisonPowder ?? 0) > 0 &&
+    load > 0 &&
+    defender !== 'WHITE_FLAG'
+  ) {
+    const fired = Math.min(1, state.garrisonPowder! / load);
+    state.garrisonPowder = Math.max(0, state.garrisonPowder! - load);
+    const near = attacker === 'STORM' ? 2.5 : attacker === 'BOMBARD' ? 1 : 0.5;
+    const hit = Math.min(
+      Math.round(state.attackerMen * 0.02),
+      Math.round(
+        Math.pow(state.garrisonCannons, 0.8) *
+          fired *
+          near *
+          weather.guns *
+          (3 + 3 * random(state)),
+      ),
+    );
+    state.attackerMen -= hit;
+    state.attackerDead += hit;
+    report.attackerLosses += hit;
+    if (state.garrisonPowder === 0) {
+      report.notes.push('The guns on the walls have fired their last powder.');
+    }
   }
 
   // Then the besieger.
@@ -906,6 +961,14 @@ export function playRound(
     0,
     100,
   );
+  const packed = state.room ? state.garrisonMen / state.room : 0;
+  if (packed > 0.75) {
+    // Too many men behind too few walls: fever follows.
+    state.garrisonHealth = Math.max(
+      0,
+      state.garrisonHealth - (packed - 0.75) * 8,
+    );
+  }
   if (state.garrisonWater <= 0 || state.garrisonFood <= 0) {
     const thirst = state.garrisonWater <= 0;
     state.garrisonHealth = Math.max(0, state.garrisonHealth - (thirst ? 9 : 6));

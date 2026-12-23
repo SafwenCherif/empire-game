@@ -13,6 +13,7 @@ import {
   chanceOf,
   clamp,
   emptyStores,
+  foldCapital,
   hashText,
   record,
   type GameState,
@@ -425,6 +426,7 @@ export function createCampaign(
       realm,
       realm === player ? founder * DIFFICULTIES[difficulty].start : 1,
     );
+    foldCapital(state, realm);
   }
   if (!game.takeOver) player.training = 68;
   // The first forecast doubles as the books of the month before the game.

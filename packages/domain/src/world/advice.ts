@@ -39,6 +39,10 @@ export interface Advice {
     | { kind: 'CASTLE'; id: string }
     | { kind: 'ARMY'; id: string }
     | { kind: 'REALM'; id: string }
+    /** Opens the 3D scene of a siege. */
+    | { kind: 'SIEGE'; id: string }
+    /** Opens the window that gathers a defence against an army. */
+    | { kind: 'DEFEND'; armyId: string }
     | {
         kind: 'PANEL';
         panel: 'ECONOMY' | 'MILITARY' | 'DIPLOMACY' | 'WARS' | 'TERRITORIES';
@@ -73,13 +77,24 @@ export function adviceFor(state: GameState): Advice[] {
       tone: 'urgent',
       title: `${state.realms[army.realmId]!.name} marches on ${target.name}`,
       text: `About ${people(armySoldiers(army))} soldiers arrive in ${Math.max(0, army.mission.arriveDay - state.day)} days. The city has ${people(scoutDefence(state, target.id).soldiers)} defenders.`,
-      go: { kind: 'PROVINCE', id: target.id },
+      go: { kind: 'DEFEND', armyId: army.id },
       button: 'Defend it',
     });
   }
   for (const siege of Object.values(state.sieges)) {
     const castle = state.castles[siege.castleId]!;
     const besieger = state.armies[siege.armyId];
+    if (besieger?.realmId === realm.id) {
+      add({
+        id: `siege-${castle.id}`,
+        tone: 'chance',
+        title: `Siege of ${castle.name}, week ${siege.engine.round + 1}`,
+        text: `${Math.round(castle.wall)}% of the wall stands and ${people(castle.garrison.soldiers)} defenders hold it. ${siege.lastNotes[0] ?? 'Your guns are being moved into place.'}`,
+        go: { kind: 'SIEGE', id: castle.id },
+        button: 'Go to the siege',
+      });
+      continue;
+    }
     if (castle.ownerId !== realm.id || !besieger) continue;
     add({
       id: `besieged-${castle.id}`,
@@ -210,7 +225,7 @@ export function adviceFor(state: GameState): Advice[] {
   }
 
   for (const army of idle) {
-    if (army.provinceId === realm.capitalId) continue;
+    if (army.provinceId === realm.capitalId || army.role === 'COLUMN') continue;
     add({
       id: `idle-${army.id}`,
       tone: 'plan',

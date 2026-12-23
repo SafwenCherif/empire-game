@@ -341,9 +341,12 @@ export function travelDays(
   soldiers: number,
   cannons: number,
   pace: FieldArmy['pace'],
+  winter = false,
 ): number {
   const land =
-    (route.km - route.seaKm) / marchKmPerDay(soldiers, cannons, pace);
+    (route.km - route.seaKm) /
+    (marchKmPerDay(soldiers, cannons, pace) *
+      (winter ? WORLD_RULES.winter.march : 1));
   const sea =
     route.seaKm > 0
       ? WORLD_RULES.embarkDays + route.seaKm / WORLD_RULES.shipKmPerDay

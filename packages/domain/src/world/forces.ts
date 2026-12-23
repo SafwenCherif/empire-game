@@ -139,12 +139,20 @@ export interface ArmyJudgement {
   strength: number;
 }
 
-const strengthOf = (troops: Troops, stats: ArmyStats): number =>
-  fightingStrength(
-    troops.soldiers / 1000,
-    troops.cannons * WORLD_RULES.gunScale,
-    stats,
-  );
+/**
+ * How many guns of the battle engine one real cannon counts for. Great parks
+ * of artillery get in their own way: there is only so much room to fire from.
+ */
+export const gunScaleFor = (cannons: number): number =>
+  WORLD_RULES.gunScale *
+  Math.min(1, Math.pow(Math.max(1, cannons) / WORLD_RULES.gunCrowd, -0.4));
+
+const strengthOf = (
+  troops: Troops,
+  stats: ArmyStats,
+  scale = gunScaleFor(troops.cannons),
+): number =>
+  fightingStrength(troops.soldiers / 1000, troops.cannons * scale, stats);
 
 export function judgeArmy(state: GameState, army: FieldArmy): ArmyJudgement {
   const realm = state.realms[army.realmId]!;
@@ -226,7 +234,12 @@ export const marchKmPerDay = (
   cannons: number,
   pace: FieldArmy['pace'],
 ): number =>
-  marchSpeedKmPerDay(soldiers / 1000, cannons * WORLD_RULES.gunScale, pace);
+  marchSpeedKmPerDay(
+    soldiers / 1000,
+    // Guns slow a column down, but a small one hitches up horses for them.
+    Math.min(cannons * gunScaleFor(cannons), (soldiers / 1000) * 1.2),
+    pace,
+  );
 
 // --------------------------------------------------------------- defenders
 
@@ -291,8 +304,11 @@ export function defendersOf(
 }
 
 export function strengthOfPools(pools: readonly DefenderPool[]): number {
+  const scale = gunScaleFor(
+    pools.reduce((sum, pool) => sum + pool.troops.cannons, 0),
+  );
   return pools.reduce(
-    (sum, pool) => sum + strengthOf(pool.troops, pool.stats),
+    (sum, pool) => sum + strengthOf(pool.troops, pool.stats, scale),
     0,
   );
 }

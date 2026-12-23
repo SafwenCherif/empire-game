@@ -2,6 +2,7 @@ import { militaryOf, satisfactionOf } from './forces.js';
 import { WORLD_RULES } from './rules.js';
 import {
   castlesOf,
+  cityTroops,
   clamp,
   done,
   provincesOf,
@@ -13,6 +14,7 @@ import {
   type Outcome,
   type Province,
   type Realm,
+  type Stores,
   type TaxRates,
 } from './state.js';
 
@@ -141,8 +143,13 @@ export function planMonth(
   };
 
   // Paying the army comes before anything new is bought.
+  // Soldiers away from home cost more: that is what a war costs every month.
+  const abroad =
+    (force.deployed + force.lent) * rules.soldierPay * rules.fieldPay;
   const wages =
-    force.total * rules.soldierPay + force.cannons * rules.cannonUpkeep;
+    force.total * rules.soldierPay +
+    force.cannons * rules.cannonUpkeep +
+    abroad;
   const purse = Math.max(0, realm.store.gold) + income.total;
   const upkeep = Math.min(wages, purse);
   const unpaid = wages - upkeep;
@@ -198,11 +205,22 @@ export function planMonth(
     notes.push('More men are paid for than are willing to enlist.');
   }
 
-  const workshops =
-    rules.cannonWorkshops.base + rules.cannonWorkshops.perCity * lands.length;
-  const cannons = lands.length
-    ? Math.min(part('cannons') / rules.cannonCost, workshops)
-    : 0;
+  const foundries = foundryCapacity(state, realm);
+  const served = Math.max(
+    0,
+    force.total / rules.soldiersPerCannon + 10 - force.cannons,
+  );
+  const paidGuns = part('cannons') / rules.cannonCost;
+  const cannons = Math.min(paidGuns, foundries, served);
+  if (served < 1 && paidGuns > 1) {
+    notes.push(
+      'The army has as many cannons as it can serve. Recruit more soldiers before casting more.',
+    );
+  } else if (paidGuns > foundries * 1.05) {
+    notes.push(
+      `The foundries can cast at most ${foundries.toFixed(1)} cannons a month. Mines and workshops in new cities raise this.`,
+    );
+  }
   const men = Math.max(1, force.total);
   const equipment = Math.min(
     part('equipment') / rules.equipmentCost,
@@ -242,8 +260,10 @@ export function planMonth(
     );
   });
 
+  const warCost = wages > 0 ? (abroad * upkeep) / wages : 0;
   const spent = {
-    upkeep,
+    upkeep: upkeep - warCost,
+    war: warCost,
     recruits: recruits * rules.recruitCost,
     cannons: cannons * rules.cannonCost,
     equipment: equipment * rules.equipmentCost,
@@ -255,6 +275,7 @@ export function planMonth(
   };
   spent.total =
     spent.upkeep +
+    spent.war +
     spent.recruits +
     spent.cannons +
     spent.equipment +
@@ -283,7 +304,7 @@ export function planMonth(
         (unpaid > 1 ? 8 : 0) +
         Math.min(
           4,
-          (entry.province.garrison.soldiers /
+          (cityTroops(state, entry.province).soldiers /
             Math.max(1, entry.province.population)) *
             400,
         ),
@@ -347,6 +368,29 @@ export const armsLimit = (state: GameState, realm: Realm): number =>
   ) *
     WORLD_RULES.armsShare +
   (realm.capitalId ? WORLD_RULES.standingArmy : 0);
+
+/** Cannons the realm's mines and workshops can turn out in one month. */
+export const foundryCapacity = (state: GameState, realm: Realm): number =>
+  realm.capitalId === null
+    ? 0
+    : WORLD_RULES.foundry.base +
+      provincesOf(state, realm.id).reduce(
+        (sum, entry) => sum + entry.production,
+        0,
+      ) /
+        WORLD_RULES.foundry.production;
+
+/**
+ * Tops up a local granary from the harvest of the realm. Nothing is created:
+ * what goes into a castle's cellars leaves the central stores.
+ */
+function fillGranary(realm: Realm, store: Stores, cap: number): void {
+  const wanted = Math.min(cap - store.food, cap / 6);
+  if (wanted <= 0) return;
+  const given = Math.min(wanted, realm.store.food * 0.08);
+  realm.store.food -= given;
+  store.food += given;
+}
 
 /** Applies one month to one empire. Called by the clock, once per month. */
 export function closeMonth(state: GameState, realm: Realm): void {
@@ -420,28 +464,35 @@ export function closeMonth(state: GameState, realm: Realm): void {
     );
   });
 
-  // Every castle keeps itself fed from its land and mends its walls.
+  // Castles are kept stocked and their walls mended, unless besieged.
   for (const castle of castlesOf(state, realm.id)) {
     if (state.sieges[castle.id]) continue;
-    const cap = castle.garrison.soldiers * rules.fieldRation * 6 + 200;
-    castle.store.food = Math.min(
-      Math.max(cap, castle.store.food),
-      castle.store.food + cap / 6,
+    fillGranary(
+      realm,
+      castle.store,
+      Math.min(
+        castle.garrison.soldiers * rules.fieldRation * 6 + 200,
+        rules.castleRoom[castle.tier] *
+          rules.fieldRation *
+          rules.castleStoreMonths,
+      ),
     );
     castle.wall = Math.min(100, castle.wall + 9);
   }
   for (const province of lands) {
-    const cap = province.garrison.soldiers * rules.fieldRation * 6 + 200;
-    province.store.food = Math.min(
-      Math.max(cap, province.store.food),
-      province.store.food + cap / 6,
+    fillGranary(
+      realm,
+      province.store,
+      province.garrison.soldiers * rules.fieldRation * 6 + 200,
     );
   }
 
   // Unpaid soldiers go home; well-funded ones drill.
   if (plan.unpaid > 1) {
     const share = clamp(
-      (plan.unpaid / Math.max(1, plan.unpaid + ledger.spent.upkeep)) * 0.12,
+      (plan.unpaid /
+        Math.max(1, plan.unpaid + ledger.spent.upkeep + ledger.spent.war)) *
+        0.12,
       0,
       0.12,
     );
@@ -580,12 +631,12 @@ export function purchaseLimit(
     );
   }
   if (kind === 'cannons') {
-    const workshops =
-      WORLD_RULES.cannonWorkshops.base +
-      WORLD_RULES.cannonWorkshops.perCity * provincesOf(state, realm.id).length;
     return Math.max(
       0,
-      Math.min(affordable, Math.floor(workshops) - realm.emergency.cannons),
+      Math.min(
+        affordable,
+        Math.floor(foundryCapacity(state, realm)) - realm.emergency.cannons,
+      ),
     );
   }
   return affordable;

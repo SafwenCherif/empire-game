@@ -5,6 +5,7 @@ import {
   chooseAttackerAction,
   chooseDefenderAction,
   createSiege,
+  escalade,
   playRound,
   type AttackerAction,
   type DefenderAction,
@@ -12,15 +13,18 @@ import {
   type SiegeState,
 } from '../siege.js';
 import { winChance } from '../army.js';
-import { judgeArmy, reserveStrength } from './forces.js';
+import { gunScaleFor, judgeArmy, reserveStrength } from './forces.js';
+import { findRoute, travelDays } from './routes.js';
 import { WORLD_RULES } from './rules.js';
 import {
   armyCannons,
   armySoldiers,
+  ask,
   clamp,
   done,
   emptyStores,
   isFriendlyGround,
+  isWinter,
   landChanged,
   moveStore,
   moveTroops,
@@ -33,15 +37,19 @@ import {
   type FieldArmy,
   type ForceReport,
   type GameState,
+  type Contingent,
   type Outcome,
+  type Realm,
   type Stronghold,
   type War,
 } from './state.js';
 import {
   approaches,
+  begin,
   checkFallen,
   describeSpoils,
   fileReport,
+  looseArmy,
   removeArmy,
   stage,
 } from './war.js';
@@ -71,10 +79,32 @@ const castleOf = (castle: Stronghold): Castle =>
 const weeksOfFood = (food: number, men: number): number =>
   food / Math.max(1, (men * WORLD_RULES.fieldRation) / WEEKS_PER_MONTH);
 
-/** Soldiers of the owner who could still march to a castle's rescue. */
-function reliefFor(state: GameState, castle: Stronghold): number {
+/**
+ * Soldiers of the capital who could be brought into a besieged castle, and the
+ * weeks they would need. The player's reserve only marches if he says so.
+ */
+export function reliefFor(
+  state: GameState,
+  castle: Stronghold,
+): { soldiers: number; weeks: number } {
   const owner = state.realms[castle.ownerId]!;
-  return owner.capitalId ? Math.floor(owner.reserve.soldiers * 0.4) : 0;
+  const siege = state.sieges[castle.id];
+  const asked =
+    owner.id !== state.playerId || !!siege?.callReserve || !!siege?.commanded;
+  const room = WORLD_RULES.castleRoom[castle.tier] - castle.garrison.soldiers;
+  const soldiers = Math.max(
+    0,
+    Math.floor(Math.min(owner.reserve.soldiers * 0.4, room)),
+  );
+  if (!owner.capitalId || !asked || soldiers < 1) {
+    return { soldiers: 0, weeks: 3 };
+  }
+  const route = findRoute(state, owner.id, owner.capitalId, castle.provinceId, {
+    lastStepOpen: true,
+  });
+  if (!route) return { soldiers: 0, weeks: 3 };
+  const days = travelDays(route, soldiers, 0, 'STEADY', isWinter(state.day));
+  return { soldiers, weeks: Math.max(2, Math.ceil(days / WEEK) + 1) };
 }
 
 export function openSiege(
@@ -86,11 +116,12 @@ export function openSiege(
   if (state.sieges[castle.id]) return null;
   const judged = judgeArmy(state, army);
   const soldiers = armySoldiers(army);
+  const relief = reliefFor(state, castle);
   const engine = createSiege({
     castle: castleOf(castle),
     year: WORLD_RULES.startYear + Math.floor(state.day / 360),
     seed: `${state.seed}|${castle.id}|${state.day}`,
-    gunScale: WORLD_RULES.gunScale,
+    gunScale: gunScaleFor(armyCannons(army)),
     forces: army.contingents.map((part) => ({
       empireId: part.realmId,
       name: state.realms[part.realmId]!.name,
@@ -106,9 +137,12 @@ export function openSiege(
       cannons: castle.garrison.cannons,
       foodWeeks: weeksOfFood(castle.store.food, castle.garrison.soldiers),
       wall: castle.wall,
-      relief: reliefFor(state, castle),
+      relief: relief.soldiers,
+      room: WORLD_RULES.castleRoom[castle.tier],
+      powder: castle.store.powder,
     },
   });
+  engine.reliefWeeks = relief.weeks;
   // The season of the siege is the season of the world.
   engine.startSeason = Math.floor(((state.day / 30 + 10) % 12) / 3) % 4;
   engine.ammo = 0;
@@ -129,6 +163,10 @@ export function openSiege(
   const text = `${state.realms[army.realmId]!.name} lays siege to ${castle.name}.`;
   stage(state, war, 'SIEGE_BEGAN', army.realmId, castle.name, text);
   record(state, 'war', text, [army.realmId, castle.ownerId], castle.provinceId);
+  // The player always hears of a siege, and can go there from the message.
+  if ([army.realmId, castle.ownerId].includes(state.playerId)) {
+    ask(state, { kind: 'SIEGE', castleId: castle.id });
+  }
   return siege;
 }
 
@@ -170,16 +208,37 @@ export function refreshSiege(state: GameState, siege: ActiveSiege): void {
       engine.forces[engine.forceStartMen.length]!.soldiers * 1000,
     );
   }
-  engine.garrisonMen = castle.garrison.soldiers;
+  const inside = castle.garrison.soldiers;
+  if (inside > engine.garrisonMen) {
+    // Survivors of the city slipped in before the ring was closed.
+    engine.garrisonStartMen += inside - engine.garrisonMen;
+  }
+  engine.gunScale = gunScaleFor(engine.cannons);
+  engine.garrisonMen = inside;
   engine.garrisonCannons = castle.garrison.cannons;
-  engine.reliefPool = reliefFor(state, castle);
+  engine.garrisonPowder = castle.store.powder;
+  engine.room = WORLD_RULES.castleRoom[castle.tier];
+  // An empty cellar can only get emptier in the engine's own account.
+  if (castle.store.food > 0 || engine.garrisonFood > 0) {
+    engine.garrisonFood = weeksOfFood(castle.store.food, inside);
+  }
+  const relief = reliefFor(state, castle);
+  engine.reliefPool = relief.soldiers;
+  engine.reliefWeeks = relief.weeks;
 }
 
 /** What happened in the siege becomes true in the world. */
 function writeBack(
   state: GameState,
   siege: ActiveSiege,
-  before: { men: number; cannons: number; ammo: number; relief: number },
+  before: {
+    men: number;
+    cannons: number;
+    ammo: number;
+    relief: number;
+    food: number;
+    garrison: number;
+  },
 ): void {
   const { engine } = siege;
   const army = state.armies[siege.armyId]!;
@@ -221,12 +280,21 @@ function writeBack(
   );
   war.losses[castle.ownerId] = (war.losses[castle.ownerId] ?? 0) + lost;
   castle.garrison.soldiers = Math.max(0, Math.round(engine.garrisonMen));
-  castle.store.food = Math.max(
-    0,
-    (Math.max(0, engine.garrisonFood) *
-      castle.garrison.soldiers *
-      WORLD_RULES.fieldRation) /
-      WEEKS_PER_MONTH,
+  // What was eaten leaves the cellar; what a raid brings in is taken from the
+  // besiegers' wagons.
+  const eaters = Math.max(1, (castle.garrison.soldiers + before.garrison) / 2);
+  const eaten =
+    ((before.food - engine.garrisonFood) * eaters * WORLD_RULES.fieldRation) /
+    WEEKS_PER_MONTH;
+  if (eaten >= 0) castle.store.food = Math.max(0, castle.store.food - eaten);
+  else {
+    const taken = Math.min(army.food, -eaten);
+    army.food -= taken;
+    castle.store.food += taken;
+  }
+  castle.store.powder = Math.min(
+    castle.store.powder,
+    engine.garrisonPowder ?? castle.store.powder,
   );
   castle.wall = clamp(engine.wall, 0, 100);
   army.morale = clamp(
@@ -257,6 +325,8 @@ export function playSiegeWeek(
     cannons: engine.cannons,
     ammo: engine.ammo,
     relief: engine.reliefUsed,
+    food: engine.garrisonFood,
+    garrison: engine.garrisonMen,
   };
   const report = playRound(engine, attacker, defender);
   writeBack(state, siege, before);
@@ -280,9 +350,39 @@ export function settleFieldBattle(
     cannons: engine.cannons,
     ammo: engine.ammo,
     relief: engine.reliefUsed,
+    food: engine.garrisonFood,
+    garrison: engine.garrisonMen,
   };
   applyFieldBattle(engine, result);
   writeBack(state, siege, before);
+}
+
+/** What the besieging staff would order this week. */
+export function besiegerOrder(
+  state: GameState,
+  castleId: string,
+  defender: DefenderAction,
+): AttackerAction {
+  const siege = state.sieges[castleId]!;
+  const { engine } = siege;
+  const army = state.armies[siege.armyId]!;
+  const own = army.realmId === state.playerId;
+  if (defender === 'WHITE_FLAG') return 'ACCEPT_PEACE';
+  let attacker: AttackerAction =
+    siege.standingOrder === 'STAFF'
+      ? assaultChance(engine) > 0.88
+        ? 'STORM'
+        : chooseAttackerAction(engine, defender)
+      : siege.standingOrder;
+  // The staff never risks the player's army in the open without him.
+  if (attacker === 'ACCEPT_BATTLE' && own) attacker = 'BLOCKADE';
+  if (attacker === 'WITHDRAW' && own && engine.supply > 0) {
+    attacker = 'BLOCKADE';
+  }
+  if (attacker === 'BOMBARD' && (engine.cannons < 1 || engine.ammo < 4)) {
+    attacker = army.powder > 20 && engine.cannons > 0 ? 'HOLD' : 'BLOCKADE';
+  }
+  return attacker;
 }
 
 /** Chance that a storm would carry the walls right now. */
@@ -304,6 +404,7 @@ export function siegeOutlook(
     castle.garrison.soldiers *
     (castle.defense / 5) *
     (0.3 + castle.wall / 60) *
+    escalade(castle.wall) *
     1.15;
   const ratio = soldiers / Math.max(1, needed);
   return {
@@ -332,23 +433,8 @@ export function advanceSieges(state: GameState): void {
     }
     refreshSiege(state, siege);
     const { engine } = siege;
-    const own = army.realmId === state.playerId;
     const defender = chooseDefenderAction(engine);
-    let attacker: AttackerAction =
-      siege.standingOrder === 'STAFF'
-        ? assaultChance(engine) > 0.88
-          ? 'STORM'
-          : chooseAttackerAction(engine, defender)
-        : siege.standingOrder;
-    if (defender === 'WHITE_FLAG') attacker = 'ACCEPT_PEACE';
-    // The staff never risks the player's army in the open without him.
-    if (attacker === 'ACCEPT_BATTLE' && own) attacker = 'BLOCKADE';
-    if (attacker === 'WITHDRAW' && own && engine.supply > 0) {
-      attacker = 'BLOCKADE';
-    }
-    if (attacker === 'BOMBARD' && (engine.cannons < 1 || engine.ammo < 4)) {
-      attacker = army.powder > 20 && engine.cannons > 0 ? 'HOLD' : 'BLOCKADE';
-    }
+    const attacker = besiegerOrder(state, siege.castleId, defender);
     const report = playSiegeWeek(state, siege.castleId, attacker, defender);
     if (report?.fieldBattle) {
       const castle = state.castles[siege.castleId]!;
@@ -463,7 +549,12 @@ function takeCastle(
   const loser = state.realms[castle.ownerId]!;
   const province = state.provinces[castle.provinceId]!;
   const { spoils, consequences } = report;
-  // The garrison is disarmed and sent home.
+  // Under a white flag the garrison marches out free, without its guns.
+  // Otherwise it is disarmed and sent home.
+  const freed =
+    outcome === 'PEACE' && castle.garrison.soldiers >= 100
+      ? marchOut(state, loser, castle)
+      : null;
   const disarmed = castle.garrison.soldiers;
   castle.garrison.soldiers = 0;
   province.population += disarmed;
@@ -499,7 +590,7 @@ function takeCastle(
   }
   consequences.push(
     outcome === 'PEACE'
-      ? 'The garrison surrendered: everyone inside was spared.'
+      ? `The garrison surrendered: everyone inside was spared.${freed ? ` ${freed}` : ''}`
       : outcome === 'SURRENDERED'
         ? 'The exhausted garrison laid down its arms.'
         : 'The walls were carried by storm.',
@@ -521,6 +612,29 @@ function takeCastle(
     [victor.id, loser.id],
     castle.provinceId,
   );
+}
+
+/** The garrison leaves a castle it has handed over, if it has a home left. */
+function marchOut(
+  state: GameState,
+  realm: Realm,
+  castle: Stronghold,
+): string | null {
+  if (!realm.capitalId || realm.capitalId === castle.provinceId) return null;
+  const route = findRoute(state, realm.id, castle.provinceId, realm.capitalId);
+  if (!route) return null;
+  const force: Contingent = { realmId: realm.id, soldiers: 0, cannons: 0 };
+  moveTroops(castle.garrison, force, 'soldiers');
+  const army = looseArmy(state, realm.id, castle.provinceId, force);
+  army.name = `Garrison of ${castle.name}`;
+  army.role = 'COLUMN';
+  army.food = Math.min(
+    castle.store.food,
+    force.soldiers * WORLD_RULES.fieldRation,
+  );
+  castle.store.food -= army.food;
+  begin(state, army, 'RETURN', route);
+  return `${force.soldiers.toLocaleString('en')} soldiers of ${realm.name} march home without their cannons.`;
 }
 
 /** Ends a siege without a result; the army goes back to friendly ground. */

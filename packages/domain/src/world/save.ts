@@ -1,6 +1,7 @@
 import { checkState } from './audit.js';
 import {
   done,
+  foldCapital,
   livingRealms,
   refuse,
   type GameState,
@@ -55,7 +56,11 @@ export function readSave(text: string): Outcome<GameState> {
       return refuse(`This saved game is damaged: ${problems[0]}`);
     }
     for (const realm of livingRealms(state)) {
-      realm.ledger ??= planMonth(state, realm).ledger;
+      // Campaigns saved before capitals had one common reserve.
+      foldCapital(state, realm);
+      if (realm.ledger?.spent.war === undefined) {
+        realm.ledger = planMonth(state, realm).ledger;
+      }
     }
     return done(state);
   } catch {

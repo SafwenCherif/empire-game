@@ -11,6 +11,7 @@ import { winChance } from '../army.js';
 import {
   dailyFood,
   defendersOf,
+  gunScaleFor,
   judgeArmy,
   strengthOfPools,
   wallsOf,
@@ -25,20 +26,30 @@ import {
   travelDays,
   type Route,
 } from './routes.js';
+import {
+  askRetreats,
+  carryOutRetreat,
+  gatherSurvivors,
+  planRetreat,
+} from './retreat.js';
 import { WORLD_RULES } from './rules.js';
 import { liftSiege, openSiege } from './sieges.js';
 import {
   activeWarsOf,
   alliesOfRealm,
   areAlliedRealms,
+  armiesOf,
   armyCannons,
   armySoldiers,
   ask,
   castlesOf,
+  cityTroops,
   clamp,
   done,
   emptyStores,
+  foldCapital,
   isFriendlyGround,
+  isWinter,
   landChanged,
   livingRealms,
   months,
@@ -219,6 +230,9 @@ export interface Levy {
   king?: boolean;
   pace?: MarchPace;
   rations?: RationPolicy;
+  name?: string;
+  /** A column only brings men somewhere; it is not an army of its own. */
+  column?: boolean;
 }
 
 /** A sensible load for so many soldiers, within what the stores hold. */
@@ -265,7 +279,34 @@ function checkLevy(realm: Realm, levy: Levy): string | null {
   return null;
 }
 
-const ORDINALS = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth'];
+const ORDINALS = [
+  'Second',
+  'Third',
+  'Fourth',
+  'Fifth',
+  'Sixth',
+  'Seventh',
+  'Eighth',
+  'Ninth',
+  'Tenth',
+];
+export const MAIN_ARMY = 'First Imperial Army';
+
+/** A free name for a new army, and whether it becomes the main one. */
+export function nameArmy(
+  state: GameState,
+  realmId: string,
+): { name: string; main: boolean } {
+  const own = armiesOf(state, realmId);
+  if (!own.some((army) => army.role === 'MAIN')) {
+    return { name: MAIN_ARMY, main: true };
+  }
+  const used = new Set(own.map((army) => army.name));
+  const name =
+    ORDINALS.map((word) => `${word} Army`).find((title) => !used.has(title)) ??
+    `Army ${state.nextId}`;
+  return { name, main: false };
+}
 
 /** Moves soldiers and supplies out of the capital into a new field army. */
 export function raiseArmy(
@@ -283,20 +324,15 @@ export function raiseArmy(
   if (levy.soldiers < minimum) {
     return refuse(`An army needs at least ${minimum} soldiers.`);
   }
-  const used = new Set(
-    Object.values(state.armies)
-      .filter((entry) => entry.realmId === realmId)
-      .map((entry) => entry.name),
-  );
-  const title =
-    ORDINALS.map((word) => `${word} Army`).find((name) => !used.has(name)) ??
-    `Army ${state.nextId}`;
+  const title = levy.column
+    ? { name: levy.name ?? 'Column', main: false }
+    : nameArmy(state, realmId);
   const force: Contingent = { realmId, soldiers: 0, cannons: 0 };
   moveTroops(realm.reserve, force, 'soldiers', levy.soldiers);
   moveTroops(realm.reserve, force, 'cannons', levy.cannons);
   const army: FieldArmy = {
     id: newId(state, 'a'),
-    name: title,
+    name: levy.name ?? title.name,
     realmId,
     contingents: [force],
     food: 0,
@@ -314,8 +350,10 @@ export function raiseArmy(
     experience: 0,
     warId: null,
     startSoldiers: force.soldiers,
+    ...(levy.column ? { role: 'COLUMN' } : title.main ? { role: 'MAIN' } : {}),
   };
   if (army.king) {
+    realm.ride = null;
     // There is only one king: he leaves any other army he was with.
     for (const other of Object.values(state.armies)) {
       if (other.realmId === realmId) other.king = false;
@@ -340,7 +378,17 @@ const loadSupplies = (
 
 // ---------------------------------------------------------------- marching
 
-function begin(
+/** Where an army that is given new orders on the road turns off. */
+export interface Detour {
+  nextId: string;
+  /** Days from the last place it passed to where it is now, and onwards. */
+  back: number;
+  ahead: number;
+  km: number;
+}
+const detours = new WeakMap<FieldArmy, Detour>();
+
+export function begin(
   state: GameState,
   army: FieldArmy,
   kind: MissionKind,
@@ -352,6 +400,7 @@ function begin(
     armySoldiers(army),
     armyCannons(army),
     army.pace,
+    isWinter(state.day),
   );
   const mission: Mission = {
     kind,
@@ -365,19 +414,123 @@ function begin(
     naval: false,
     ...extra,
   };
+  const detour = detours.get(army);
+  detours.delete(army);
+  if (detour && route.path[1] === detour.nextId) {
+    // The new road goes on the way they were already going.
+    mission.startDay = state.day - detour.back;
+    mission.arriveDay = Math.max(state.day + 1, mission.startDay + days);
+  } else if (detour) {
+    mission.path = [detour.nextId, ...route.path];
+    mission.km += detour.km;
+    mission.startDay = state.day - detour.ahead;
+    mission.arriveDay =
+      state.day + detour.back + (route.path.length > 1 ? days : 0);
+    mission.arriveDay = Math.max(state.day + 1, mission.arriveDay);
+  }
   army.mission = mission;
   army.status = 'MARCHING';
+  // Whoever it was marching against can breathe again.
+  state.decisions = state.decisions.filter(
+    (entry) => entry.kind !== 'THREAT' || entry.armyId !== army.id,
+  );
   return mission;
 }
 
+const legKm = (state: GameState, fromId: string, toId: string): number =>
+  state.provinces[fromId]!.links.find((link) => link.id === toId)?.km ??
+  straightRoute(state, fromId, toId).km;
+
+/** Where a marching army would turn off, and how far along the road it is. */
+export function turnOff(
+  state: GameState,
+  army: FieldArmy,
+): { provinceId: string; detour: Detour | null } {
+  const { path, startDay, arriveDay } = army.mission!;
+  const legs = path.slice(1).map((id, index) => legKm(state, path[index]!, id));
+  const total = legs.reduce((sum, km) => sum + km, 0);
+  const days = Math.max(1, arriveDay - startDay);
+  let gone = clamp((state.day - startDay) / days, 0, 1) * total;
+  let leg = 0;
+  while (leg < legs.length - 1 && gone > legs[leg]!) {
+    gone -= legs[leg]!;
+    leg += 1;
+  }
+  if (total <= 0 || gone <= 0) return { provinceId: path[leg]!, detour: null };
+  const perKm = days / total;
+  return {
+    provinceId: path[leg]!,
+    detour: {
+      nextId: path[leg + 1]!,
+      back: Math.ceil(gone * perKm),
+      ahead: Math.floor((legs[leg]! - gone) * perKm),
+      km: Math.round(gone),
+    },
+  };
+}
+
+/** Takes a marching army off its road, at the last place it came through. */
+function leaveRoad(state: GameState, army: FieldArmy): void {
+  const { provinceId, detour } = turnOff(state, army);
+  army.provinceId = provinceId;
+  army.status = 'CAMPED';
+  army.mission = null;
+  if (detour) detours.set(army, detour);
+}
+
 const notReady = (army: FieldArmy): string | null =>
-  army.status === 'CAMPED'
+  army.status === 'CAMPED' || army.status === 'MARCHING'
     ? null
-    : army.status === 'MARCHING'
-      ? 'This army is already on the march.'
-      : army.status === 'SIEGE'
-        ? 'This army is besieging a castle. Lift the siege first.'
+    : army.status === 'SIEGE'
+      ? 'This army is besieging a castle. Lift the siege first.'
+      : army.status === 'RETREAT'
+        ? 'These survivors are waiting for you to decide where they go.'
         : 'This army is about to give battle.';
+
+/**
+ * Gives an order to an army. One that is already marching turns off the road
+ * it is on; if the order proves impossible it simply marches on as before.
+ */
+export function ordered<T>(
+  state: GameState,
+  army: FieldArmy,
+  give: () => Outcome<T>,
+): Outcome<T> {
+  const busy = notReady(army);
+  if (busy) return refuse(busy);
+  if (army.status !== 'MARCHING') return give();
+  const { provinceId, status, mission } = army;
+  leaveRoad(state, army);
+  const result = give();
+  if (!result.ok) {
+    detours.delete(army);
+    Object.assign(army, { provinceId, status, mission });
+  }
+  return result;
+}
+
+/** Halts a marching army: it goes back to the last friendly place it passed. */
+export function haltArmy(
+  state: GameState,
+  armyId: string,
+): Outcome<Mission | null> {
+  const army = state.armies[armyId];
+  if (!army) return refuse('That army no longer exists.');
+  if (army.status !== 'MARCHING') return refuse('This army is not marching.');
+  return ordered(state, army, () => {
+    if (!isFriendlyGround(state, army.realmId, army.provinceId)) {
+      return refuse('It cannot stop here: this is not friendly land.');
+    }
+    const detour = detours.get(army);
+    if (!detour || detour.back < 1) {
+      detours.delete(army);
+      return done(null);
+    }
+    return done(
+      begin(state, army, 'MOVE', { path: [army.provinceId], km: 0, seaKm: 0 }),
+    );
+  });
+}
 
 /** Marches to a besieged castle to drive the besiegers off. */
 export function orderRelief(
@@ -389,8 +542,6 @@ export function orderRelief(
   const castle = state.castles[castleId];
   const siege = state.sieges[castleId];
   if (!army || !castle) return refuse('That army no longer exists.');
-  const busy = notReady(army);
-  if (busy) return refuse(busy);
   const besieger = siege ? state.armies[siege.armyId] : undefined;
   if (!besieger) return refuse('The siege is already over.');
   if (
@@ -405,16 +556,18 @@ export function orderRelief(
       `You are not at war with ${state.realms[besieger.realmId]!.name}.`,
     );
   }
-  const route = findRoute(
-    state,
-    army.realmId,
-    army.provinceId,
-    castle.provinceId,
-    { lastStepOpen: true },
-  );
-  if (!route) return refuse('No open road leads to the castle.');
-  army.warId = war.id;
-  return done(begin(state, army, 'RELIEVE', route, { castleId }));
+  return ordered(state, army, () => {
+    const route = findRoute(
+      state,
+      army.realmId,
+      army.provinceId,
+      castle.provinceId,
+      { lastStepOpen: true },
+    );
+    if (!route) return refuse('No open road leads to the castle.');
+    army.warId = war.id;
+    return done(begin(state, army, 'RELIEVE', route, { castleId }));
+  });
 }
 
 export interface MarchForecast {
@@ -438,7 +591,13 @@ export function forecastMarch(
   if (!plan) return null;
   return {
     km: plan.route.km,
-    days: travelDays(plan.route, troops.soldiers, troops.cannons, pace),
+    days: travelDays(
+      plan.route,
+      troops.soldiers,
+      troops.cannons,
+      pace,
+      isWinter(state.day),
+    ),
     naval: plan.naval,
     baseId: plan.baseId,
     path: plan.route.path,
@@ -453,19 +612,20 @@ export function orderAttack(
 ): Outcome<Mission> {
   const army = state.armies[armyId];
   if (!army) return refuse('That army no longer exists.');
-  const busy = notReady(army);
-  if (busy) return refuse(busy);
   const access = canAttack(state, army.realmId, provinceId);
   if (!access.ok) return refuse(access.reason);
   const target = state.provinces[provinceId]!;
-  const plan = attackRoute(state, army.realmId, army.provinceId, provinceId);
-  if (!plan) return refuse('No friendly road leads to that border.');
-  const war = declareWar(state, army.realmId, target.ownerId);
-  if (!war.ok) return war;
-  army.warId = war.value.id;
-  const mission = begin(state, army, 'ATTACK', plan.route, {
-    naval: plan.naval,
+  const order = ordered(state, army, () => {
+    const plan = attackRoute(state, army.realmId, army.provinceId, provinceId);
+    if (!plan) return refuse('No friendly road leads to that border.');
+    const war = declareWar(state, army.realmId, target.ownerId);
+    if (!war.ok) return war;
+    army.warId = war.value.id;
+    return done(
+      begin(state, army, 'ATTACK', plan.route, { naval: plan.naval }),
+    );
   });
+  if (!order.ok) return order;
   record(
     state,
     'war',
@@ -474,7 +634,7 @@ export function orderAttack(
     provinceId,
   );
   announceThreat(state, army, provinceId);
-  return done(mission);
+  return order;
 }
 
 /** Marches to a castle and begins a siege there. */
@@ -486,33 +646,36 @@ export function orderSiege(
   const army = state.armies[armyId];
   const castle = state.castles[castleId];
   if (!army || !castle) return refuse('That army no longer exists.');
-  const busy = notReady(army);
-  if (busy) return refuse(busy);
   const access = castleAccess(state, army.realmId, castleId);
   if (!access.ok) return refuse(access.reason);
   if (state.sieges[castleId]) {
     return refuse('The castle is already under siege. Send reinforcements.');
   }
   const own = state.provinces[castle.provinceId]!.ownerId === army.realmId;
-  const plan = own
-    ? {
-        route: findRoute(
-          state,
-          army.realmId,
-          army.provinceId,
-          castle.provinceId,
-        ),
-        naval: false,
-      }
-    : attackRoute(state, army.realmId, army.provinceId, castle.provinceId);
-  if (!plan?.route) return refuse('No friendly road leads to that castle.');
-  const war = declareWar(state, army.realmId, castle.ownerId);
-  if (!war.ok) return war;
-  army.warId = war.value.id;
-  const mission = begin(state, army, 'SIEGE', plan.route, {
-    castleId,
-    naval: plan.naval,
+  const order = ordered(state, army, () => {
+    const plan = own
+      ? {
+          route: findRoute(
+            state,
+            army.realmId,
+            army.provinceId,
+            castle.provinceId,
+          ),
+          naval: false,
+        }
+      : attackRoute(state, army.realmId, army.provinceId, castle.provinceId);
+    if (!plan?.route) return refuse('No friendly road leads to that castle.');
+    const war = declareWar(state, army.realmId, castle.ownerId);
+    if (!war.ok) return war;
+    army.warId = war.value.id;
+    return done(
+      begin(state, army, 'SIEGE', plan.route, {
+        castleId,
+        naval: plan.naval,
+      }),
+    );
   });
+  if (!order.ok) return order;
   record(
     state,
     'war',
@@ -521,7 +684,7 @@ export function orderSiege(
     castle.provinceId,
   );
   announceThreat(state, army, castle.provinceId, castle.ownerId);
-  return done(mission);
+  return order;
 }
 
 /** Camps the army in another friendly province. */
@@ -532,16 +695,16 @@ export function orderMove(
 ): Outcome<Mission> {
   const army = state.armies[armyId];
   if (!army) return refuse('That army no longer exists.');
-  const busy = notReady(army);
-  if (busy) return refuse(busy);
-  if (army.provinceId === provinceId)
+  if (army.status === 'CAMPED' && army.provinceId === provinceId)
     return refuse('The army is already there.');
   if (!isFriendlyGround(state, army.realmId, provinceId)) {
     return refuse('Armies can only camp on your own or allied land.');
   }
-  const route = findRoute(state, army.realmId, army.provinceId, provinceId);
-  if (!route) return refuse('No open road leads there.');
-  return done(begin(state, army, 'MOVE', route));
+  return ordered(state, army, () => {
+    const route = findRoute(state, army.realmId, army.provinceId, provinceId);
+    if (!route) return refuse('No open road leads there.');
+    return done(begin(state, army, 'MOVE', route));
+  });
 }
 
 /** Back to the capital, where the survivors rejoin the reserve. */
@@ -549,19 +712,20 @@ export function sendHome(
   state: GameState,
   army: FieldArmy,
 ): Outcome<Mission | null> {
-  const busy = notReady(army);
-  if (busy) return refuse(busy);
   const realm = state.realms[army.realmId]!;
   if (!realm.capitalId) return refuse('There is no capital to return to.');
-  releaseAllies(state, army);
-  if (army.provinceId === realm.capitalId) {
-    disband(state, army);
-    return done(null);
-  }
-  const route =
-    findRoute(state, army.realmId, army.provinceId, realm.capitalId) ??
-    straightRoute(state, army.provinceId, realm.capitalId);
-  return done(begin(state, army, 'RETURN', route));
+  const home = realm.capitalId;
+  return ordered<Mission | null>(state, army, () => {
+    releaseAllies(state, army);
+    if (army.provinceId === home && !detours.has(army)) {
+      disband(state, army);
+      return done(null);
+    }
+    const route =
+      findRoute(state, army.realmId, army.provinceId, home) ??
+      straightRoute(state, army.provinceId, home);
+    return done(begin(state, army, 'RETURN', route));
+  });
 }
 
 /** When every road is closed: small parties slip home the long way round. */
@@ -581,7 +745,7 @@ export function straightRoute(
 }
 
 /** The army joins the reserve; its wagons are emptied into the arsenal. */
-function disband(state: GameState, army: FieldArmy): void {
+export function disband(state: GameState, army: FieldArmy): void {
   const realm = state.realms[army.realmId]!;
   for (const part of [...army.contingents]) {
     if (part.realmId !== realm.id) continue;
@@ -600,7 +764,7 @@ function disband(state: GameState, army: FieldArmy): void {
 export function removeArmy(state: GameState, armyId: string): void {
   delete state.armies[armyId];
   state.decisions = state.decisions.filter(
-    (entry) => entry.kind !== 'THREAT' || entry.armyId !== armyId,
+    (entry) => !('armyId' in entry) || entry.armyId !== armyId,
   );
   for (const other of Object.values(state.armies)) {
     // Columns on their way to an army that is gone turn round.
@@ -635,7 +799,10 @@ export function releaseAllies(state: GameState, army: FieldArmy): void {
       king: false,
       warId: null,
       startSoldiers: part.soldiers,
+      role: 'COLUMN',
     };
+    delete own.musterId;
+    delete own.origins;
     army.food -= own.food;
     army.powder -= own.powder;
     army.equipment -= own.equipment;
@@ -645,6 +812,19 @@ export function releaseAllies(state: GameState, army: FieldArmy): void {
 }
 
 // ----------------------------------------------------------- reinforcements
+
+/**
+ * Where others can join an army: where it camps, or where it is going. They
+ * wait on the friendly side of the border if it marches against an enemy.
+ */
+export function meetingPlace(state: GameState, army: FieldArmy): string {
+  if (army.status !== 'MARCHING' || !army.mission) return army.provinceId;
+  const { path } = army.mission;
+  for (let at = path.length - 1; at >= 0; at -= 1) {
+    if (isFriendlyGround(state, army.realmId, path[at]!)) return path[at]!;
+  }
+  return army.provinceId;
+}
 
 /** A convoy of real soldiers and supplies from the capital to an army. */
 export function sendReinforcements(
@@ -664,71 +844,29 @@ export function sendReinforcements(
   if (levy.soldiers < 50) {
     return refuse('A convoy needs at least 50 soldiers to guard the road.');
   }
-  const goal =
-    target.mission && target.status === 'MARCHING'
-      ? target.mission.provinceId
-      : target.provinceId;
+  const goal = meetingPlace(state, target);
   const route = findRoute(state, realmId, realm.capitalId, goal, {
     friendId: target.realmId,
     lastStepOpen: true,
   });
   if (!route) return refuse('No open road leads from the capital to the army.');
-  const raised = raiseArmy(state, realmId, { ...levy, king: false }, 1);
-  if (!raised.ok) return raised;
-  raised.value.name =
-    realmId === target.realmId ? 'Reinforcements' : `${realm.name} contingent`;
-  raised.value.warId = target.warId;
-  return done(begin(state, raised.value, 'JOIN', route, { armyId }));
-}
-
-/** Stations soldiers of the reserve in a city or castle. */
-export function sendGarrison(
-  state: GameState,
-  realmId: string,
-  place: { provinceId: string; castleId?: string | null },
-  troops: Troops,
-): Outcome<Mission | null> {
-  const realm = state.realms[realmId]!;
-  const target = place.castleId
-    ? state.castles[place.castleId]
-    : state.provinces[place.provinceId];
-  if (!target || target.ownerId !== realmId) {
-    return refuse('Garrisons can only be sent to places you hold.');
-  }
-  if (place.castleId && state.sieges[place.castleId]) {
-    return refuse('The castle is under siege: nobody can get in.');
-  }
-  if (!realm.capitalId) return refuse('There is no capital to send them from.');
-  if (troops.soldiers < 1) return refuse('Choose how many soldiers to send.');
-  if (
-    troops.soldiers > realm.reserve.soldiers ||
-    troops.cannons > realm.reserve.cannons
-  ) {
-    return refuse('The reserve in the capital is not that large.');
-  }
-  if (place.provinceId === realm.capitalId) {
-    moveTroops(realm.reserve, target.garrison, 'soldiers', troops.soldiers);
-    moveTroops(realm.reserve, target.garrison, 'cannons', troops.cannons);
-    return done(null, 'The garrison moves in at once.');
-  }
-  const route = findRoute(state, realmId, realm.capitalId, place.provinceId);
-  if (!route) return refuse('No open road leads there.');
   const raised = raiseArmy(
     state,
     realmId,
     {
-      ...troops,
-      ...suggestSupplies(realm, troops.soldiers, troops.cannons, 1),
+      ...levy,
+      king: false,
+      column: true,
+      name:
+        realmId === target.realmId
+          ? 'Reinforcements'
+          : `${realm.name} contingent`,
     },
     1,
   );
   if (!raised.ok) return raised;
-  raised.value.name = 'Garrison column';
-  return done(
-    begin(state, raised.value, 'GARRISON', route, {
-      castleId: place.castleId ?? null,
-    }),
-  );
+  raised.value.warId = target.warId;
+  return done(begin(state, raised.value, 'JOIN', route, { armyId }));
 }
 
 /**
@@ -759,10 +897,10 @@ export function sally(
   const force: Contingent = { realmId, soldiers: 0, cannons: 0 };
   moveTroops(castle.garrison, force, 'soldiers', troops.soldiers);
   moveTroops(castle.garrison, force, 'cannons', troops.cannons);
+  const title = nameArmy(state, realmId);
   const army = looseArmy(state, realmId, castle.provinceId, force);
-  army.name = `${castle.name} garrison`;
-  army.food = 0;
-  army.equipment = 0;
+  army.name = title.name;
+  if (title.main) army.role = 'MAIN';
   army.morale = 62;
   army.health = 90;
   army.fatigue = 0;
@@ -771,50 +909,13 @@ export function sally(
     castle.store[key] -= part;
     army[key] += part;
   }
-  army.equipment = Math.max(army.equipment, force.soldiers * 0.9);
   return done(army);
 }
 
-/** Calls spare garrison troops back to the reserve. */
-export function recallGarrison(
-  state: GameState,
-  realmId: string,
-  place: { provinceId: string; castleId?: string | null },
-  troops: Troops,
-): Outcome {
-  const realm = state.realms[realmId]!;
-  const target = place.castleId
-    ? state.castles[place.castleId]
-    : state.provinces[place.provinceId];
-  if (!target || target.ownerId !== realmId) {
-    return refuse('You do not hold this place.');
-  }
-  if (place.castleId && state.sieges[place.castleId]) {
-    return refuse('The castle is under siege: nobody can get out.');
-  }
-  if (!realm.capitalId) return refuse('There is no capital to return to.');
-  if (troops.soldiers < 1) return refuse('Choose how many soldiers to recall.');
-  if (
-    troops.soldiers > target.garrison.soldiers ||
-    troops.cannons > target.garrison.cannons
-  ) {
-    return refuse('The garrison is not that large.');
-  }
-  if (place.provinceId === realm.capitalId) {
-    moveTroops(target.garrison, realm.reserve, 'soldiers', troops.soldiers);
-    moveTroops(target.garrison, realm.reserve, 'cannons', troops.cannons);
-    return done(undefined);
-  }
-  const force: Contingent = { realmId, soldiers: 0, cannons: 0 };
-  moveTroops(target.garrison, force, 'soldiers', troops.soldiers);
-  moveTroops(target.garrison, force, 'cannons', troops.cannons);
-  const army = looseArmy(state, realmId, place.provinceId, force);
-  army.name = 'Garrison column';
-  sendHome(state, army);
-  return done(undefined);
-}
-
-/** An army that did not come out of the reserve: survivors and columns. */
+/**
+ * An army that did not come out of the reserve: survivors and columns. It
+ * starts with empty wagons; whoever sends it loads them from a real store.
+ */
 export function looseArmy(
   state: GameState,
   realmId: string,
@@ -826,9 +927,9 @@ export function looseArmy(
     name: 'Survivors',
     realmId,
     contingents: [force],
-    food: force.soldiers * WORLD_RULES.fieldRation * 0.7,
+    food: 0,
     powder: 0,
-    equipment: force.soldiers * 0.8,
+    equipment: 0,
     provinceId,
     status: 'CAMPED',
     mission: null,
@@ -858,12 +959,21 @@ export function mergeArmies(
   if (from.realmId !== into.realmId || from.provinceId !== into.provinceId) {
     return refuse('Both armies must stand in the same place.');
   }
-  if (from.status !== 'CAMPED') return refuse(notReady(from)!);
+  if (from.status !== 'CAMPED') {
+    return refuse(notReady(from) ?? 'This army is on the march.');
+  }
+  if (into.status !== 'CAMPED' && into.status !== 'SIEGE') {
+    return refuse(notReady(into) ?? 'That army is on the march.');
+  }
   absorb(state, from, into);
   return done(undefined);
 }
 
-function absorb(state: GameState, from: FieldArmy, into: FieldArmy): void {
+export function absorb(
+  state: GameState,
+  from: FieldArmy,
+  into: FieldArmy,
+): void {
   const added = armySoldiers(from);
   const total = Math.max(1, added + armySoldiers(into));
   const blend = (key: 'morale' | 'health' | 'fatigue' | 'experience'): void => {
@@ -883,12 +993,30 @@ function absorb(state: GameState, from: FieldArmy, into: FieldArmy): void {
     } else into.contingents.push({ ...part });
   }
   from.contingents = [];
+  // Whoever was on the way to the one now looks for the other.
+  for (const other of Object.values(state.armies)) {
+    if (other.mission?.kind === 'JOIN' && other.mission.armyId === from.id) {
+      other.mission.armyId = into.id;
+    }
+  }
   for (const key of ['food', 'powder', 'equipment'] as const) {
     into[key] += from[key];
     from[key] = 0;
   }
   into.king ||= from.king;
   into.startSoldiers += added;
+  if (from.role === 'MAIN') {
+    into.role = 'MAIN';
+    if (into.name !== MAIN_ARMY) into.name = from.name;
+  } else if (into.role === 'COLUMN' && from.role !== 'COLUMN') {
+    delete into.role;
+    into.name = from.name;
+  }
+  for (const [key, troops] of Object.entries(from.origins ?? {})) {
+    const known = ((into.origins ??= {})[key] ??= { soldiers: 0, cannons: 0 });
+    known.soldiers += troops.soldiers;
+    known.cannons += troops.cannons;
+  }
   removeArmy(state, from.id);
 }
 
@@ -896,19 +1024,42 @@ function absorb(state: GameState, from: FieldArmy, into: FieldArmy): void {
 
 /** One day in the life of every army: eating, resting, marching, arriving. */
 export function advanceArmies(state: GameState): void {
-  for (const army of Object.values(state.armies)) {
+  const winter = isWinter(state.day) ? WORLD_RULES.winter : null;
+  rideOut(state);
+  // Attacks come last, so help that arrives on the same day is in time.
+  const hostile = (army: FieldArmy): number =>
+    army.mission && ['ATTACK', 'SIEGE', 'RELIEVE'].includes(army.mission.kind)
+      ? 1
+      : 0;
+  for (const army of Object.values(state.armies).sort(
+    (a, b) => hostile(a) - hostile(b),
+  )) {
     if (!state.armies[army.id]) continue;
     if (armySoldiers(army) <= 0) {
       removeArmy(state, army.id);
       continue;
     }
     if (army.status === 'BATTLE') continue;
+    if (army.status === 'RETREAT') {
+      // Nobody has decided for them: the staff does.
+      carryOutRetreat(state, army.id, planRetreat(state, army.id));
+      continue;
+    }
     feed(state, army);
     if (!state.armies[army.id]) continue;
     if (army.status !== 'MARCHING' || !army.mission) {
-      army.fatigue = Math.max(0, army.fatigue - 2.2);
+      // In winter only a roof over their heads lets men recover.
+      const cold =
+        winter &&
+        (army.status === 'SIEGE' ||
+          state.provinces[army.provinceId]!.ownerId !== army.realmId);
+      army.fatigue = cold
+        ? clamp(army.fatigue + winter.fatigue * 0.4, 0, 85)
+        : Math.max(0, army.fatigue - 2.2);
       army.health = clamp(
-        army.health + (army.status === 'SIEGE' ? -0.12 : 0.35),
+        army.health +
+          (army.status === 'SIEGE' ? -0.12 : 0.35) -
+          (cold ? winter.health : 0),
         5,
         96,
       );
@@ -923,12 +1074,15 @@ export function advanceArmies(state: GameState): void {
     const naval = army.mission.naval;
     army.fatigue = clamp(
       army.fatigue +
-        (naval ? 0.5 : { CAREFUL: 0.35, STEADY: 0.8, FORCED: 1.9 }[pace]),
+        (naval ? 0.5 : { CAREFUL: 0.35, STEADY: 0.8, FORCED: 1.9 }[pace]) +
+        (winter?.fatigue ?? 0),
       0,
       85,
     );
     army.health = clamp(
-      army.health - { CAREFUL: 0.05, STEADY: 0.1, FORCED: 0.28 }[pace],
+      army.health -
+        { CAREFUL: 0.05, STEADY: 0.1, FORCED: 0.28 }[pace] -
+        (winter?.health ?? 0),
       5,
       96,
     );
@@ -938,9 +1092,23 @@ export function advanceArmies(state: GameState): void {
 
 function feed(state: GameState, army: FieldArmy): void {
   // Friendly villages sell and give what they can; foreign ones hide it.
+  const realm = state.realms[army.realmId]!;
   const home = state.provinces[army.provinceId]!.ownerId === army.realmId;
-  const foraged = army.status === 'MARCHING' ? 0.25 : home ? 0.6 : 0.2;
-  const need = dailyFood(army) * (1 - foraged);
+  const winter = isWinter(state.day) ? WORLD_RULES.winter : null;
+  const foraged =
+    (army.status === 'MARCHING' ? 0.25 : home ? 0.6 : 0.2) *
+    (winter?.forage ?? 1);
+  let need = dailyFood(army) * (winter?.food ?? 1) * (1 - foraged);
+  // Inside the realm the crown's own granaries feed its armies.
+  const peaceful =
+    army.status === 'CAMPED' ||
+    (army.status === 'MARCHING' &&
+      ['MOVE', 'JOIN', 'GARRISON', 'RETURN'].includes(army.mission!.kind));
+  if (home && peaceful) {
+    const given = Math.min(need, Math.max(0, realm.store.food));
+    realm.store.food -= given;
+    need -= given;
+  }
   if (army.food >= need) {
     army.food -= need;
     return;
@@ -967,10 +1135,13 @@ function arrive(state: GameState, army: FieldArmy): void {
     army.status = 'CAMPED';
   };
   const camp = (): void => {
+    const { path } = mission;
     settle();
-    if (isFriendlyGround(state, realm.id, target.id)) {
-      army.provinceId = target.id;
-    }
+    // If the place was lost meanwhile, they stop at the last friendly one.
+    army.provinceId =
+      [...path].reverse().find((id) => isFriendlyGround(state, realm.id, id)) ??
+      realm.capitalId ??
+      army.provinceId;
   };
 
   if (mission.kind === 'JOIN') {
@@ -980,22 +1151,22 @@ function arrive(state: GameState, army: FieldArmy): void {
       sendHome(state, army);
       return;
     }
-    const goal =
-      into.status === 'MARCHING' && into.mission
-        ? into.mission.provinceId
-        : into.provinceId;
+    const goal = meetingPlace(state, into);
     if (goal !== target.id) {
       // The army has moved on: follow it.
-      army.provinceId = target.id;
+      camp();
+      const here = army.provinceId;
       const route =
-        findRoute(state, realm.id, target.id, goal, {
+        findRoute(state, realm.id, here, goal, {
           friendId: into.realmId,
           lastStepOpen: true,
-        }) ?? straightRoute(state, target.id, goal);
+        }) ?? straightRoute(state, here, goal);
       begin(state, army, 'JOIN', route, { armyId: into.id });
       return;
     }
     if (into.status === 'MARCHING' || into.status === 'BATTLE') {
+      // They wait here until it comes in, or comes back.
+      army.provinceId = target.id;
       mission.arriveDay = state.day + 1;
       return;
     }
@@ -1022,9 +1193,10 @@ function arrive(state: GameState, army: FieldArmy): void {
       sendHome(state, army);
       return;
     }
+    const post = mission.castleId ? place.garrison : cityTroops(state, target);
     for (const part of army.contingents) {
-      moveTroops(part, place.garrison, 'soldiers');
-      moveTroops(part, place.garrison, 'cannons');
+      moveTroops(part, post, 'soldiers');
+      moveTroops(part, post, 'cannons');
     }
     for (const key of ['food', 'powder', 'equipment'] as const) {
       place.store[key] += army[key];
@@ -1055,6 +1227,7 @@ function arrive(state: GameState, army: FieldArmy): void {
 
   if (mission.kind === 'MOVE') {
     camp();
+    gather(state, army);
     return;
   }
 
@@ -1131,6 +1304,53 @@ function arrive(state: GameState, army: FieldArmy): void {
   startBattle(state, army, target.id, war, target.ownerId, mission.naval);
 }
 
+/** Columns called to the same muster become one army when they meet. */
+function gather(state: GameState, army: FieldArmy): void {
+  if (!army.musterId) return;
+  const host = armiesOf(state, army.realmId).find(
+    (other) =>
+      other.id !== army.id &&
+      other.musterId === army.musterId &&
+      // Others who are still on their way here will come to them.
+      !(
+        other.mission?.kind === 'MOVE' &&
+        other.mission.provinceId === army.provinceId
+      ),
+  );
+  if (!host) return;
+  if (host.provinceId === army.provinceId && host.status === 'CAMPED') {
+    absorb(state, army, host);
+    return;
+  }
+  // The others have moved on: follow them.
+  const route = findRoute(
+    state,
+    army.realmId,
+    army.provinceId,
+    meetingPlace(state, host),
+    { lastStepOpen: true },
+  );
+  if (route) begin(state, army, 'JOIN', route, { armyId: host.id });
+}
+
+/** The ruler reaches the army he has chosen to lead. */
+function rideOut(state: GameState): void {
+  for (const realm of Object.values(state.realms)) {
+    if (!realm.ride || realm.ride.arriveDay > state.day) continue;
+    const army = state.armies[realm.ride.armyId];
+    realm.ride = null;
+    if (!army) continue;
+    army.king = true;
+    record(
+      state,
+      'good',
+      `The ruler of ${realm.name} takes command of the ${army.name}.`,
+      [realm.id],
+      army.provinceId,
+    );
+  }
+}
+
 /** Armies at war with a realm that camp or besiege in a province. */
 function fieldPools(
   state: GameState,
@@ -1158,6 +1378,47 @@ const poolsOf = (state: GameState, army: FieldArmy): DefenderPool[] => {
   }));
 };
 
+/**
+ * A battle takes a day or two. Columns that would come in before it is over
+ * hurry to the sound of the guns, on both sides.
+ */
+function lateArrivals(
+  state: GameState,
+  attacker: FieldArmy,
+  provinceId: string,
+  defenderId: string | null,
+): void {
+  const last = state.day + WORLD_RULES.battleDays;
+  for (const army of Object.values(state.armies)) {
+    const { mission } = army;
+    if (army.id === attacker.id || army.status !== 'MARCHING' || !mission) {
+      continue;
+    }
+    if (mission.arriveDay > last) continue;
+    const helps =
+      mission.kind === 'JOIN' &&
+      mission.armyId === attacker.id &&
+      mission.provinceId === attacker.provinceId;
+    const defends =
+      defenderId !== null &&
+      mission.provinceId === provinceId &&
+      ['MOVE', 'JOIN', 'GARRISON', 'RETURN'].includes(mission.kind) &&
+      mission.castleId === null &&
+      (army.realmId === defenderId ||
+        areAlliedRealms(state, army.realmId, defenderId));
+    if (!helps && !defends) continue;
+    army.fatigue = clamp(army.fatigue + 4, 0, 85);
+    record(
+      state,
+      'info',
+      `${armySoldiers(army).toLocaleString('en')} soldiers of ${state.realms[army.realmId]!.name} reach the field at ${state.provinces[provinceId]!.name} while the battle is on.`,
+      [army.realmId, attacker.realmId],
+      provinceId,
+    );
+    arrive(state, army);
+  }
+}
+
 /** Two armies face each other: the player decides how, or the staffs do. */
 function startBattle(
   state: GameState,
@@ -1168,6 +1429,7 @@ function startBattle(
   naval: boolean,
   field?: PendingBattle['field'],
 ): void {
+  lateArrivals(state, army, provinceId, field ? null : defenderId);
   const battle: PendingBattle = {
     id: newId(state, 'b'),
     day: state.day,
@@ -1319,7 +1581,14 @@ export function battleSetup(
             },
           ],
     seed: battle.seed,
-    gunScale: WORLD_RULES.gunScale,
+    // One scale for both sides, set by the larger park of artillery.
+    gunScale: gunScaleFor(
+      Math.max(
+        ...[sides.attackers, sides.defenders].map((pools) =>
+          pools.reduce((sum, pool) => sum + pool.troops.cannons, 0),
+        ),
+      ),
+    ),
   };
 }
 
@@ -1554,7 +1823,7 @@ export function settleBattle(
     spoils.cannons += guns;
     spoils.equipment += arms;
   } else if (outcome.winner === 'B') {
-    province.garrison.cannons += guns;
+    cityTroops(state, province).cannons += guns;
     defender.store.equipment += arms;
     if (defender.id === state.playerId) {
       spoils.cannons += guns;
@@ -1651,7 +1920,9 @@ export function settleBattle(
   } else if (attacker.id === state.playerId) report.armyId = army.id;
   void strengthBefore;
   fileReport(state, report);
-  checkFallen(state, defender.id, attacker.id, war, report);
+  if (!checkFallen(state, defender.id, attacker.id, war, report)) {
+    askRetreats(state, province.id);
+  }
   return report;
 }
 
@@ -1704,24 +1975,19 @@ function settleField(
       continue;
     if (!warBetween(state, other.realmId, attacker.id)) continue;
     if (other.status === 'CAMPED') {
-      pushBack(state, other, state.provinces[battle.provinceId]!);
+      releaseAllies(state, other);
+      other.status = 'RETREAT';
+      if (other.realmId !== state.playerId) {
+        report.consequences.push(
+          ...carryOutRetreat(state, other.id, planRetreat(state, other.id)),
+        );
+      }
     }
   }
   report.consequences.push(
     `${defender.name} withdraws and ${attacker.name} surrounds ${castle.name}.`,
   );
   if (armySoldiers(army) >= 40) openSiege(state, army, castle, war);
-}
-
-/** A beaten army falls back to the next friendly city. */
-function pushBack(state: GameState, army: FieldArmy, from: Province): void {
-  const goal =
-    refuge(state, army.realmId, from) ??
-    state.realms[army.realmId]?.capitalId ??
-    null;
-  if (!goal || goal === from.id) return;
-  army.provinceId = goal;
-  army.fatigue = clamp(army.fatigue + 8, 0, 90);
 }
 
 export function fileReport(state: GameState, report: BattleReport): void {
@@ -1746,25 +2012,6 @@ export const approaches = (
 ): string | null =>
   approachesTo(state, realmId, provinceId)[0]?.provinceId ?? null;
 
-/** Most soldiers who can live behind the walls of a castle. */
-const CASTLE_ROOM = {
-  CITADEL: 14_000,
-  FORTRESS: 8_000,
-  CASTLE: 4_500,
-} as const;
-
-/** The nearest own land survivors can fall back to, or null. */
-function refuge(
-  state: GameState,
-  realmId: string,
-  province: Province,
-): string | null {
-  const near = province.links
-    .map((link) => state.provinces[link.id]!)
-    .find((entry) => entry.ownerId === realmId);
-  return near?.id ?? null;
-}
-
 /**
  * A city changes hands. Only what is really kept in the city goes with it;
  * castles in the region stay with their garrisons and must be taken alone.
@@ -1783,6 +2030,9 @@ export function captureCity(
   const heldCastles = province.castleIds
     .map((id) => state.castles[id]!)
     .filter((castle) => castle.ownerId === loser.id);
+
+  // Whoever is left of the defenders gathers outside the gates.
+  const survivors = gatherSurvivors(state, province, loser, army, spoils);
 
   province.ownerId = victor.id;
   landChanged(state);
@@ -1822,37 +2072,24 @@ export function captureCity(
     seize(caught);
   }
 
-  // Defenders who are left withdraw to a castle here, or to the next city.
-  const keep = heldCastles[0];
-  const escape = refuge(state, loser.id, province);
-  const garrison: Contingent = { realmId: loser.id, soldiers: 0, cannons: 0 };
-  moveTroops(province.garrison, garrison, 'soldiers');
   const lead = army.contingents.find((part) => part.realmId === victor.id);
   spoils.cannons += lead ? moveTroops(province.garrison, lead, 'cannons') : 0;
-  if (keep) {
-    const inside = moveTroops(garrison, keep.garrison, 'soldiers');
-    if (inside > 0) {
-      consequences.push(
-        `${inside.toLocaleString('en')} defenders of the city withdraw into ${keep.name}.`,
-      );
-    }
-  }
-
   if (wasCapital) moveCapital(state, loser, province.id, consequences);
   if (!victor.capitalId) victor.capitalId = province.id;
-  if (!loser.capitalId && keep) {
-    // The last stand: what fits of the reserve holds the castle.
-    const room = CASTLE_ROOM[keep.tier] - keep.garrison.soldiers;
-    moveTroops(loser.reserve, keep.garrison, 'soldiers', Math.max(0, room));
-    moveTroops(loser.reserve, keep.garrison, 'cannons');
-  }
-  if (garrison.soldiers > 0) {
-    if (loser.capitalId && escape) {
-      const survivors = looseArmy(state, loser.id, escape, garrison);
-      sendHome(state, survivors);
+  if (survivors) {
+    survivors.warId = war.id;
+    if (loser.id === state.playerId) {
+      consequences.push(
+        `${armySoldiers(survivors).toLocaleString('en')} of your soldiers got away and wait for your orders.`,
+      );
     } else {
-      // Nowhere to go: they join whatever is left of the realm's reserve.
-      moveTroops(garrison, loser.reserve, 'soldiers');
+      consequences.push(
+        ...carryOutRetreat(
+          state,
+          survivors.id,
+          planRetreat(state, survivors.id),
+        ),
+      );
     }
   }
   for (const other of Object.values(state.armies)) {
@@ -1869,17 +2106,12 @@ export function captureCity(
       if (siege)
         liftSiege(state, siege.castleId, 'The besiegers are driven off.');
     }
-    if (other.status === 'MARCHING') continue;
-    const goal =
-      refuge(state, other.realmId, province) ??
-      state.realms[other.realmId]?.capitalId ??
-      null;
-    if (goal) {
-      other.provinceId = goal;
-      other.fatigue = clamp(other.fatigue + 8, 0, 90);
-      other.mission = null;
-      other.status = 'CAMPED';
-    } else {
+    if (other.status === 'MARCHING' || other.status === 'RETREAT') continue;
+    // Allies of the loser march home by themselves.
+    other.mission = null;
+    other.status = 'CAMPED';
+    other.fatigue = clamp(other.fatigue + 8, 0, 90);
+    if (!sendHome(state, other).ok) {
       for (const part of other.contingents) {
         const realm = state.realms[part.realmId]!;
         moveTroops(part, realm.reserve, 'soldiers');
@@ -1904,7 +2136,12 @@ export function captureCity(
         Math.round(lead.soldiers * WORLD_RULES.conquest.garrisonShare),
       ),
     );
-    const posted = moveTroops(lead, province.garrison, 'soldiers', stay);
+    const posted = moveTroops(
+      lead,
+      cityTroops(state, province),
+      'soldiers',
+      stay,
+    );
     consequences.push(
       `${province.name} is now yours to rule: ${posted.toLocaleString('en')} soldiers stay as its garrison.`.replace(
         'yours to rule',
@@ -1947,6 +2184,7 @@ export function moveCapital(
     .filter((entry) => entry.id !== lostId)
     .sort((a, b) => b.population - a.population)[0];
   realm.capitalId = next?.id ?? null;
+  foldCapital(state, realm);
   const text = next
     ? `The court of ${realm.name} flees to ${next.name}, its new capital.`
     : `${realm.name} has lost its last city.`;

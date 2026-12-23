@@ -23,8 +23,18 @@ import {
   findRoute,
   politicalBlock,
   reachableProvinces,
-  travelDays,
 } from './routes.js';
+import {
+  callStrength,
+  journeyFrom,
+  mobilise,
+  postsOf,
+  sendBack,
+  sendGarrison,
+  takeCommand,
+  wantedGarrison,
+  type Call,
+} from './mobilise.js';
 import { DIFFICULTIES, WORLD_RULES } from './rules.js';
 import { siegeOutlook } from './sieges.js';
 import {
@@ -48,12 +58,12 @@ import {
 import {
   declareWar,
   forecastMarch,
+  mergeArmies,
   orderAttack,
   orderMove,
   orderRelief,
   orderSiege,
   raiseArmy,
-  sendGarrison,
   sendHome,
   suggestSupplies,
 } from './war.js';
@@ -114,25 +124,34 @@ function setPolicy(state: GameState, realm: Realm): void {
 /** Sends men from the reserve to cities that are nearly undefended. */
 function keepGarrisons(state: GameState, realm: Realm): void {
   if (!realm.capitalId || realm.reserve.soldiers < 2500) return;
-  const weak = provincesOf(state, realm.id)
-    .filter((entry) => entry.id !== realm.capitalId)
+  const weak = postsOf(state, realm.id)
     .filter(
-      (entry) => entry.garrison.soldiers < 300 + entry.population * 0.0035,
+      (info) =>
+        (info.post.kind === 'CITY' || info.post.kind === 'CASTLE') &&
+        !info.blocked &&
+        info.troops.soldiers < wantedGarrison(state, info.post),
     )
-    .sort((a, b) => a.garrison.soldiers - b.garrison.soldiers)[0];
+    .sort((a, b) => a.troops.soldiers - b.troops.soldiers)[0];
   if (!weak) return;
   const coming = armiesOf(state, realm.id).some(
     (army) =>
-      army.mission?.kind === 'GARRISON' && army.mission.provinceId === weak.id,
+      army.mission?.kind === 'GARRISON' &&
+      army.mission.provinceId === weak.provinceId,
   );
   if (coming) return;
   sendGarrison(
     state,
     realm.id,
-    { provinceId: weak.id },
+    {
+      provinceId: weak.provinceId,
+      castleId: weak.post.kind === 'CASTLE' ? weak.post.id : null,
+    },
     {
       soldiers: Math.floor(
-        Math.min(realm.reserve.soldiers * 0.12, weak.population * 0.006),
+        Math.min(
+          realm.reserve.soldiers * 0.12,
+          wantedGarrison(state, weak.post) * 1.6 - weak.troops.soldiers,
+        ),
       ),
       cannons: 0,
     },
@@ -175,7 +194,7 @@ function considerWar(state: GameState, realm: Realm): void {
   const difficulty = DIFFICULTIES[state.difficulty];
   if (!realm.capitalId || realm.weariness > 22) return;
   if (satisfactionOf(state, realm.id) < 48) return;
-  if (armiesOf(state, realm.id).length > 0) return;
+  if (armiesOf(state, realm.id).some((army) => army.role !== 'COLUMN')) return;
   if (roll(state) > 0.02 * realm.ambition) return;
   const force = {
     soldiers: realm.reserve.soldiers * 0.75,
@@ -238,36 +257,72 @@ export function respondToThreats(state: GameState): void {
   }
 }
 
+/**
+ * Gathers what can still arrive in time: idle armies first, then the reserve,
+ * then spare men from other garrisons. The player's defence window offers him
+ * exactly the same choices.
+ */
 function defend(state: GameState, realm: Realm, threat: FieldArmy): void {
   const goal = state.provinces[threat.mission!.provinceId]!;
-  if (!realm.capitalId || realm.capitalId === goal.id) return;
   const danger = judgeArmy(state, threat).strength;
   const there = scoutDefence(state, goal.id).strength;
   if (there > danger * 1.25) return;
-  const route = findRoute(state, realm.id, realm.capitalId, goal.id);
-  if (!route) return;
-  // March with enough to win, or stay home and hold the capital.
-  for (const share of [0.45, 0.6, 0.75]) {
-    const troops = {
-      soldiers: Math.floor(realm.reserve.soldiers * share),
-      cannons: Math.floor(realm.reserve.cannons * share),
-    };
-    if (troops.soldiers < 400) return;
-    const days = travelDays(route, troops.soldiers, troops.cannons, 'FORCED');
-    if (state.day + days > threat.mission!.arriveDay) continue;
-    const together = reserveStrength(state, realm.id, troops) * 0.94 + there;
-    if (together < danger * (share === 0.75 ? 0.85 : 1.1)) continue;
-    const raised = raiseArmy(state, realm.id, {
-      ...troops,
-      ...suggestSupplies(realm, troops.soldiers, troops.cannons, 2),
-      pace: 'FORCED',
-      king: share > 0.6,
-    });
-    if (raised.ok) {
-      raised.value.warId = threat.warId;
-      orderMove(state, raised.value.id, goal.id);
+  const target = { kind: 'MUSTER' as const, provinceId: goal.id };
+  const latest = threat.mission!.arriveDay + WORLD_RULES.battleDays;
+  const home = realm.capitalId === goal.id;
+  const calls: Call[] = [];
+  let together = there;
+  const consider = (call: Call): boolean => {
+    if (call.soldiers < 300) return false;
+    const road = journeyFrom(
+      state,
+      realm.id,
+      call.from,
+      target,
+      call,
+      'FORCED',
+    );
+    if (!road || road.days < 1 || road.arriveDay > latest) return false;
+    calls.push(call);
+    together += callStrength(state, realm.id, call) * 0.94;
+    return true;
+  };
+  const posts = postsOf(state, realm.id).filter((info) => !info.blocked);
+  for (const info of posts) {
+    if (together > danger * 1.15) break;
+    if (info.post.kind !== 'ARMY' || info.whole) continue;
+    if (state.armies[info.post.id]!.status !== 'CAMPED') continue;
+    consider({ from: info.post, ...info.troops });
+  }
+  if (!home && realm.capitalId && together <= danger * 1.15) {
+    // March with enough to win, or stay home and hold the capital.
+    for (const share of [0.45, 0.6, 0.75]) {
+      const call: Call = {
+        from: { kind: 'CAPITAL' },
+        soldiers: Math.floor(realm.reserve.soldiers * share),
+        cannons: Math.floor(realm.reserve.cannons * share),
+      };
+      const strength = together + callStrength(state, realm.id, call) * 0.94;
+      if (strength < danger * 1.1 && share < 0.75) continue;
+      consider(call);
+      break;
     }
-    return;
+  }
+  for (const info of posts) {
+    if (together > danger * 1.15) break;
+    if (info.post.kind !== 'CITY' && info.post.kind !== 'CASTLE') continue;
+    if (info.provinceId === goal.id && info.post.kind === 'CITY') continue;
+    const spare =
+      info.troops.soldiers - Math.ceil(wantedGarrison(state, info.post) * 1.4);
+    consider({ from: info.post, soldiers: Math.max(0, spare), cannons: 0 });
+  }
+  if (calls.length === 0 || together < danger * 0.85) return;
+  const sent = mobilise(state, realm.id, calls, target, {
+    pace: 'FORCED',
+    warId: threat.warId,
+  });
+  if (sent.ok && sent.value.armyId && sent.value.soldiers > 6000) {
+    takeCommand(state, realm.id, sent.value.armyId);
   }
 }
 
@@ -310,7 +365,19 @@ export function leadArmies(state: GameState): void {
     const wars = activeWarsOf(state, realm.id);
     if (armies.length === 0 && wars.length === 0) continue;
     for (const army of armies) {
-      if (army.status === 'CAMPED') command(state, realm, army, wars);
+      if (!state.armies[army.id] || army.status !== 'CAMPED') continue;
+      // Armies that meet in one place join forces, as the player's can.
+      const near = armies.find(
+        (other) =>
+          other.id !== army.id &&
+          !!state.armies[other.id] &&
+          other.status === 'CAMPED' &&
+          other.provinceId === army.provinceId &&
+          other.warId === army.warId &&
+          armySoldiers(other) >= armySoldiers(army),
+      );
+      if (near && mergeArmies(state, army.id, near.id).ok) continue;
+      command(state, realm, army, wars);
     }
     if (wars.length > 0 && !armiesOf(state, realm.id).some((a) => a.warId)) {
       campaign(state, realm, wars);
@@ -444,7 +511,9 @@ function command(
       other.mission?.kind === 'ATTACK' &&
       other.mission.provinceId === army.provinceId,
   );
-  if (!threatened) sendHome(state, army);
+  if (threatened) return;
+  if (army.origins) sendBack(state, army.id);
+  sendHome(state, army);
 }
 
 function campaign(state: GameState, realm: Realm, wars: readonly War[]): void {

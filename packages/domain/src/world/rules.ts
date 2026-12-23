@@ -39,10 +39,14 @@ export const WORLD_RULES = {
   localReserveMonths: 8,
 
   soldierPay: 0.055,
-  cannonUpkeep: 0.8,
+  /** Extra pay for every soldier away from home, as a share of his pay. */
+  fieldPay: 0.35,
+  cannonUpkeep: 1.2,
   recruitCost: 1.6,
   equipmentCost: 0.55,
-  cannonCost: 85,
+  cannonCost: 120,
+  /** The arsenal casts no more guns than one for so many soldiers. */
+  soldiersPerCannon: 60,
   foodCost: 0.16,
   powderCost: 0.3,
   /** Buying outside the monthly budget, from the treasury, costs more. */
@@ -54,7 +58,11 @@ export const WORLD_RULES = {
   armsShare: 0.1,
   /** Soldiers a capital can keep on top of that. */
   standingArmy: 10_000,
-  cannonWorkshops: { base: 3, perCity: 0.3 },
+  /**
+   * Cannons the foundries can cast in a month: a few in any capital, and one
+   * more for so much gold's worth of metal and work from mines and workshops.
+   */
+  foundry: { base: 3, production: 250 },
 
   /** Food eaten by one soldier in a month. */
   homeRation: 0.2,
@@ -70,6 +78,8 @@ export const WORLD_RULES = {
    * artillery parks. Keeps guns decisive without wiping out whole armies.
    */
   gunScale: 0.25,
+  /** Beyond this many in one place, further guns help less and less. */
+  gunCrowd: 60,
 
   social: { needPerThousand: 6 },
   populationGrowth: 0.0011,
@@ -83,6 +93,28 @@ export const WORLD_RULES = {
     garrisonShare: 0.1,
     minGarrison: 400,
   },
+
+  /** Most soldiers who can live behind the walls of a castle. */
+  castleRoom: { CITADEL: 18_000, FORTRESS: 11_000, CASTLE: 6_000 },
+  /** Food a castle can store, in months for as many men as it has room for. */
+  castleStoreMonths: 4,
+
+  /** December to February: hard on roads, wagons and men, whoever leads them. */
+  winter: {
+    march: 0.75,
+    food: 1.15,
+    forage: 0.4,
+    /** Health and freshness lost each day in the open. */
+    health: 0.16,
+    fatigue: 0.5,
+  },
+
+  /** Soldiers needed to guard a convoy on the road. */
+  escort: 50,
+  /** A battle lasts up to this many days: help this close still takes part. */
+  battleDays: 2,
+  /** Kilometres a ruler and his guard ride in a day. */
+  rideKmPerDay: 60,
 
   /** Days a ruler needs to gather an army after war is declared. */
   mobilizationDays: 25,
