@@ -241,6 +241,10 @@ export function GameMap() {
     () => buildModel(game, selection, landKey, labels, ports),
     [game, version, selection, landKey, labels, ports],
   );
+  const menuHeight = Math.min(
+    (choice?.picks.length ?? 0) * 58 + 12,
+    window.innerHeight - 130,
+  );
   return (
     <>
       <MapCanvas
@@ -266,7 +270,9 @@ export function GameMap() {
           aria-label="What do you mean?"
           style={{
             left: Math.min(choice.x + 10, window.innerWidth - 270),
-            top: Math.min(choice.y + 10, window.innerHeight - 220),
+            // Kept on the screen however many armies stand on one spot.
+            top: Math.min(choice.y + 10, window.innerHeight - menuHeight - 10),
+            maxHeight: menuHeight,
           }}
         >
           {choice.picks.map((pick) => (

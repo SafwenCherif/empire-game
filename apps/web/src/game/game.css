@@ -1110,6 +1110,9 @@
   z-index: 70;
   inset: 0;
   display: grid;
+  /* One row as high as the screen. Without it the row grows with a long list
+     and pushes the buttons of the window off the screen. */
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   padding: 16px;
   background: rgba(8, 13, 14, 0.62);
@@ -1126,6 +1129,12 @@
 
 .g-modal.g-wide {
   width: min(940px, 100%);
+}
+
+/* Title and buttons always stay in view; only what is between them scrolls. */
+.g-modal > header,
+.g-modal > footer {
+  flex: none;
 }
 
 .g-modal > header {
@@ -1146,6 +1155,7 @@
 
 .g-modal-body {
   display: grid;
+  min-height: 0;
   align-content: start;
   gap: 14px;
   padding: 18px 22px;
@@ -1728,6 +1738,7 @@
 
 .g-choose {
   position: absolute;
+  overflow-y: auto;
   z-index: 25;
   width: 250px;
   padding: 5px;

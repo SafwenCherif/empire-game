@@ -359,7 +359,7 @@
   display: grid;
   gap: 12px;
   width: min(480px, calc(100vw - 36px));
-  max-height: 80vh;
+  max-height: min(80vh, calc(100% - 128px));
   padding: 20px 24px 22px;
   overflow: auto;
   border-top: 2px solid var(--cream);
@@ -401,8 +401,14 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* The buttons stay in view when the text above them is long. */
 .sg-outcome > div,
 .sg-call-foot {
+  position: sticky;
+  bottom: -22px;
+  margin: 0 -24px -22px;
+  padding: 10px 24px 22px;
+  background: #0f1614;
   display: flex;
   gap: 8px;
   justify-content: flex-end;
