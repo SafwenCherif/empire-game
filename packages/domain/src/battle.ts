@@ -74,12 +74,21 @@ export interface ForceSpec {
   king?: boolean;
   /** Added to the army's morale at the start (e.g. after a naval bombardment). */
   moraleBonus?: number;
+  /**
+   * Field exactly this many men: the royal guard comes out of the army instead
+   * of being added to it. Campaigns need every soldier accounted for.
+   */
+  exact?: boolean;
+  /** Divides the losses these men take: walls, streets and barricades. */
+  cover?: number;
 }
 
 export interface BattleSetup {
   attackers: readonly ForceSpec[];
   defenders: readonly ForceSpec[];
   seed: string;
+  /** Strength of one cannon (default 1), for armies with very many guns. */
+  gunScale?: number;
 }
 
 export type OrderKind =
@@ -185,6 +194,7 @@ export interface BattleState {
   ai: Record<SideId, boolean>;
   nextAi: Record<SideId, number>;
   startMen: Record<SideId, number>;
+  gunScale: number;
   fx: BattleFx[];
   nextFx: number;
   shots: FlyingShot[];
@@ -287,6 +297,16 @@ interface Pending {
   count: number;
 }
 
+const ROYAL_GUARD = 1200;
+
+/** Men around the king; in an exact army they are taken from its ranks. */
+function guardOf(force: ForceSpec): number {
+  if (force.king === false) return 0;
+  return force.exact
+    ? Math.max(1, Math.min(ROYAL_GUARD, Math.round(force.soldiers * 80)))
+    : ROYAL_GUARD;
+}
+
 function spawnSide(
   state: BattleState,
   side: SideId,
@@ -307,14 +327,18 @@ function spawnSide(
     cavalry: [],
     cannons: [],
   };
+  const exact = forces.some((force) => force.exact);
   const blocksOf = (totalMen: number): number[] => {
-    if (totalMen < 100) return [];
+    if (totalMen < (exact ? 1 : 100)) return [];
     const blocks = Math.max(1, Math.round(totalMen / blockSize));
     return Array.from({ length: blocks }, () => Math.round(totalMen / blocks));
   };
 
   forces.forEach((force, forceIndex) => {
-    const men = Math.max(500, Math.round(force.soldiers * 1000));
+    const whole = Math.round(force.soldiers * 1000);
+    const men = force.exact
+      ? Math.max(1, whole - guardOf(force))
+      : Math.max(500, whole);
     const cav = clamp(force.cavalryShare, 0, 0.6);
     const arch = clamp(force.archerShare, 0, 0.6);
     const infMen = men * Math.max(0.2, 1 - cav - arch);
@@ -433,7 +457,7 @@ function spawnSide(
     if (force.king === false) return;
     const kx = frontX - dir * 190;
     const ky = yStart + (span * (forceIndex + 0.5)) / forces.length;
-    add('KING', { forceIndex, count: 1200 }, kx, ky);
+    add('KING', { forceIndex, count: guardOf(force) }, kx, ky);
     const king = state.units[state.units.length - 1]!;
     king.baseMorale = Math.min(100, king.baseMorale + 10);
     king.morale = king.baseMorale;
@@ -449,6 +473,7 @@ export function createBattle(setup: BattleSetup): BattleState {
     ai: { A: false, B: true },
     nextAi: { A: 0, B: 0 },
     startMen: { A: 0, B: 0 },
+    gunScale: setup.gunScale ?? 1,
     fx: [],
     nextFx: 1,
     shots: [],
@@ -669,6 +694,26 @@ export function unitAt(
   return best;
 }
 
+/**
+ * A commander gives the field up. His men break off as they are: everyone who
+ * has fallen so far stays fallen, and the day belongs to the enemy.
+ */
+export function concedeBattle(state: BattleState, side: SideId): void {
+  if (state.result) return;
+  for (const unit of state.units) {
+    if (unit.side === side && unit.state === 'ACTIVE') unit.state = 'ROUTING';
+  }
+  state.result = {
+    winner: side === 'A' ? 'B' : 'A',
+    reason: 'WITHDRAWAL',
+    time: state.time,
+  };
+  pushLog(
+    state,
+    `The ${side === 'A' ? 'attackers' : 'defenders'} give up the field.`,
+  );
+}
+
 /** The player rules that one side wins; the other breaks and flees. */
 export function declareVictory(state: BattleState, winner: SideId): void {
   if (state.result) return;
@@ -721,8 +766,9 @@ function inflict(
   // Damage is measured in men; a battery is destroyed far more slowly than
   // a block of soldiers is cut down.
   const scaled =
-    (target.type === 'CANNON' ? killedRaw / 150 : killedRaw) *
-    woundFactor(target.stats);
+    ((target.type === 'CANNON' ? killedRaw / 150 : killedRaw) *
+      woundFactor(target.stats)) /
+    (state.forces[target.side][target.forceIndex]?.cover ?? 1);
   const killed = Math.min(target.count, Math.max(0, scaled));
   if (killed <= 0) return 0;
   target.count -= killed;
@@ -836,8 +882,9 @@ function fireCannons(
   const d = distance(battery, target);
   const canister = d < CANISTER_RANGE;
   const accuracy = canister ? 1.7 : d < 350 ? 1 : 0.75;
+  const guns = battery.count * state.gunScale;
   let kills =
-    battery.count *
+    guns *
     (12 + 14 * nextRandom(state)) *
     accuracy *
     attackFactor(battery.stats);
@@ -850,7 +897,7 @@ function fireCannons(
     lands: state.time + flight,
     targetId: target.id,
     kills,
-    shock: 3 + Math.min(7, battery.count * 0.4) + (canister ? 2 : 0),
+    shock: 3 + Math.min(7, guns * 0.4) + (canister ? 2 : 0),
   });
   battery.cooldown =
     CANNON_RELOAD *

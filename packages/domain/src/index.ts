@@ -7,3 +7,4 @@ export * from './army.js';
 export * from './alliances.js';
 export * from './geo.js';
 export * from './battle.js';
+export * from './world/index.js';

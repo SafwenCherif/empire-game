@@ -86,6 +86,22 @@ export interface SiegeSetup {
   year: number;
   forces: readonly SiegeForce[];
   seed: string;
+  /**
+   * The real garrison and stores of a castle in a campaign. Without it, the
+   * castle gets the usual garrison for its size.
+   */
+  garrison?: GarrisonSetup;
+  /** Strength of one cannon (default 1), for armies with very many guns. */
+  gunScale?: number;
+}
+
+export interface GarrisonSetup {
+  men: number;
+  cannons: number;
+  foodWeeks: number;
+  wall: number;
+  /** Soldiers outside who could come to the rescue. */
+  relief: number;
 }
 
 export interface PendingReinforcement {
@@ -156,6 +172,13 @@ export interface SiegeState {
   scripted: boolean;
   /** True when the castle was decided by a battle in the open field. */
   decidedInField: boolean;
+  gunScale: number;
+  /** Guns on the walls. */
+  garrisonCannons: number;
+  /** Men outside who can still march to the rescue; null = always enough. */
+  reliefPool: number | null;
+  /** Men who already came in from outside. */
+  reliefUsed: number;
   log: { round: number; text: string }[];
 }
 
@@ -344,7 +367,8 @@ export function createSiege(setup: SiegeSetup): SiegeState {
       ) / men
     : 50;
   const lead = setup.forces[0];
-  const garrison = GARRISON_MEN[castle.tier];
+  const real = setup.garrison;
+  const garrison = real ? Math.round(real.men) : GARRISON_MEN[castle.tier];
   // Castles differ: a hill fort with a deep well outlasts a dry rock.
   const siteHash = hashSeed(`site|${castle.id}`);
   const waterFactor = 0.75 + 0.5 * ((siteHash % 1000) / 1000);
@@ -358,11 +382,12 @@ export function createSiege(setup: SiegeSetup): SiegeState {
     round: 0,
     startSeason: hashSeed(`season|${setup.seed}`) % 4,
     weather: 'CLEAR',
-    wall: 100,
+    wall: real?.wall ?? 100,
     garrisonMen: garrison,
     garrisonStartMen: garrison,
     garrisonMorale: clamp(60 + castle.defense * 2.5, 50, 90),
-    garrisonFood: Math.round(GARRISON_FOOD[castle.tier] * foodFactor),
+    garrisonFood:
+      real?.foodWeeks ?? Math.round(GARRISON_FOOD[castle.tier] * foodFactor),
     garrisonWater: water,
     waterCapacity: water,
     garrisonHealth: 90,
@@ -386,6 +411,10 @@ export function createSiege(setup: SiegeSetup): SiegeState {
     outcome: null,
     scripted: false,
     decidedInField: false,
+    gunScale: setup.gunScale ?? 1,
+    garrisonCannons: real?.cannons ?? CASTLE_GUNS[castle.tier],
+    reliefPool: real ? Math.round(real.relief) : null,
+    reliefUsed: 0,
     log: [],
   };
   log(
@@ -426,7 +455,7 @@ export function gunPower(
 ): number {
   return (
     2.2 *
-    Math.pow(Math.max(0, state.cannons), 0.85) *
+    Math.pow(Math.max(0, state.cannons) * state.gunScale, 0.85) *
     (0.4 + 0.6 * (state.ammo / 100)) *
     conditionFactor(state.attackerCondition) *
     WEATHER_EFFECTS[weather].guns
@@ -514,6 +543,7 @@ export function chooseDefenderAction(state: SiegeState): DefenderAction {
   }
   if (
     state.reliefArrivesRound === null &&
+    (state.reliefPool === null || state.reliefPool >= 100) &&
     state.round >= 2 &&
     state.round % 3 === 2 &&
     random(state) < 0.7
@@ -589,7 +619,13 @@ function arrivals(state: SiegeState, report: SiegeRoundReport): void {
     state.reliefArrivesRound <= state.round
   ) {
     state.reliefArrivesRound = null;
-    const relief = Math.round(state.garrisonStartMen * 0.5);
+    const relief = Math.min(
+      Math.round(state.garrisonStartMen * 0.5),
+      state.reliefPool ?? Infinity,
+    );
+    if (state.reliefPool !== null) state.reliefPool -= relief;
+    state.reliefUsed += relief;
+    if (relief < 1) return;
     state.garrisonMen += relief;
     state.garrisonMorale = Math.min(100, state.garrisonMorale + 25);
     const harried = Math.round(
@@ -694,7 +730,9 @@ export function playRound(
       'Masons and townsfolk work through the night to patch the wall.',
     );
   } else if (defender === 'CALL_RELIEF') {
-    if (state.reliefArrivesRound === null) {
+    if (state.reliefPool !== null && state.reliefPool < 1) {
+      report.notes.push('No army is left outside to call for relief.');
+    } else if (state.reliefArrivesRound === null) {
       state.reliefArrivesRound = state.round + 3;
       report.notes.push(
         'Riders slip through the lines to call for a relief army.',
@@ -892,7 +930,7 @@ export function playRound(
   // Endings that need nobody's choice.
   if (
     state.garrisonMorale <= 5 ||
-    state.garrisonMen <= 50 ||
+    state.garrisonMen <= Math.min(50, state.garrisonStartMen * 0.1) ||
     state.garrisonHealth <= 5
   ) {
     state.outcome = 'SURRENDERED';
@@ -943,12 +981,17 @@ export interface FieldBattleSides {
 
 /** What each side brings out of the siege lines if the garrison offers battle. */
 export function fieldBattleSides(state: SiegeState): FieldBattleSides {
+  // Campaigns count every man; free battles are drawn up in thousands.
+  const thousands = (men: number): number =>
+    state.reliefPool === null
+      ? Math.max(1, Math.round(men / 1000))
+      : Math.max(0.05, men / 1000);
   return {
-    attackerSoldiers: Math.max(1, Math.round(state.attackerMen / 1000)),
+    attackerSoldiers: thousands(state.attackerMen),
     attackerCannons: state.cannons,
     attackerCondition: Math.round(state.attackerCondition),
-    garrisonSoldiers: Math.max(1, Math.round(state.garrisonMen / 1000)),
-    garrisonCannons: CASTLE_GUNS[state.castle.tier],
+    garrisonSoldiers: thousands(state.garrisonMen),
+    garrisonCannons: state.garrisonCannons,
     garrisonCondition: Math.round(
       clamp(
         (state.garrisonHealth * 0.5 + state.garrisonMorale * 0.5) *
