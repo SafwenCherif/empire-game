@@ -1,3 +1,4 @@
+import { restoreIntelligence } from './intelligence.js';
 import { checkState } from './audit.js';
 import {
   done,
@@ -62,6 +63,7 @@ export function readSave(text: string): Outcome<GameState> {
         realm.ledger = planMonth(state, realm).ledger;
       }
     }
+    restoreIntelligence(state);
     return done(state);
   } catch {
     return refuse('This saved game is damaged: parts of it are missing.');

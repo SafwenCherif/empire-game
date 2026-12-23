@@ -122,12 +122,14 @@ export function Mobilise({
   goal: firstGoal,
   from = [],
   threatId,
+  onSent,
   cancel = 'Cancel',
   onClose,
 }: {
   goal: MusterGoal;
   from?: Post[];
   threatId?: string;
+  onSent?: () => void;
   cancel?: string;
   onClose: () => void;
 }) {
@@ -205,8 +207,12 @@ export function Mobilise({
     (entry) => entry.troops.soldiers + entry.troops.cannons > 0,
   );
   const last = Math.max(0, ...active.map((entry) => entry.road?.days ?? 0));
-  const deadline = threat?.mission
-    ? threat.mission.arriveDay + WORLD_RULES.battleDays
+  const goalArmy = goal.kind === 'ARMY' ? game.armies[goal.id] : undefined;
+  const timedMission =
+    threat?.mission ??
+    (goalArmy?.mission?.kind === 'ATTACK' ? goalArmy.mission : null);
+  const deadline = timedMission
+    ? timedMission.arriveDay + WORLD_RULES.battleDays
     : null;
   const inTime = (road: Journey | null): boolean =>
     !!road && (deadline === null || road.arriveDay <= deadline);
@@ -250,7 +256,7 @@ export function Mobilise({
     const text = weakSpot(game, me, entry.info.post, entry.troops.soldiers);
     return text ? [text] : [];
   });
-  const goalArmy = goal.kind === 'ARMY' ? game.armies[goal.id] : undefined;
+
   const goalInfo = goal.kind === 'MUSTER' ? null : inspectPost(game, me, goal);
 
   const send = (): void => {
@@ -281,6 +287,7 @@ export function Mobilise({
     }
     const armyId = goal.kind === 'ARMY' ? goal.id : result.value.armyId;
     if (armyId && game.armies[armyId]) ui.select({ kind: 'ARMY', id: armyId });
+    onSent?.();
     onClose();
   };
 
@@ -319,7 +326,7 @@ export function Mobilise({
       <div className="g-command">
         <section>
           <div className="g-quick" role="group" aria-label="Quick choices">
-            {threat ? (
+            {deadline !== null ? (
               <button onClick={() => choose((entry) => inTime(entry.road))}>
                 Everyone who arrives in time
               </button>
@@ -425,7 +432,9 @@ export function Mobilise({
             <p className="g-dim">
               The {goalArmy.name} is on the march. The columns meet it at{' '}
               {game.provinces[goalPlace(game, me, goal)!]!.name} and follow if
-              it moves on.
+              it moves on.{' '}
+              {deadline !== null &&
+                'Reach the battle by ' + formatDate(deadline, true) + '.'}
             </p>
           ) : null}
           {warnings.map((text) => (

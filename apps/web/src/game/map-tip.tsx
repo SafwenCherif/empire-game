@@ -6,7 +6,8 @@ import {
   formatDate,
   relationLabel,
   relationOf,
-  scoutDefence,
+  lastReport,
+  armyVisible,
   warBetween,
   type GameState,
 } from '@empire/domain';
@@ -55,12 +56,12 @@ export function MapTip({
   const game = useGame();
   const me = game.playerId;
   const style = {
-    left: Math.min(x + 18, window.innerWidth - 300),
-    top: Math.min(y + 18, window.innerHeight - 190),
+    left: 'clamp(0px, ' + (x + 16) + 'px, 100% - 280px)',
+    top: 'clamp(0px, ' + (y + 16) + 'px, 100% - 200px)',
   };
   if (pick.kind === 'ARMY') {
     const army = game.armies[pick.id];
-    if (!army) return null;
+    if (!army || !armyVisible(game, army)) return null;
     const realm = game.realms[army.realmId]!;
     return (
       <div className="g-tip" style={style}>
@@ -82,7 +83,7 @@ export function MapTip({
   const access = castle
     ? castleAccess(game, me, castle.id)
     : canAttack(game, me, province.id);
-  const defence = castle ? null : scoutDefence(game, province.id);
+  const defence = castle ? null : lastReport(game, province.id);
   return (
     <div className="g-tip" style={style}>
       <strong>{castle?.name ?? province.name}</strong>
@@ -99,7 +100,9 @@ export function MapTip({
           <p>
             {castle
               ? `Garrison: about ${count(castle.garrison.soldiers)}. Wall: ${Math.round(castle.wall)}%.`
-              : `About ${count(defence!.soldiers)} defenders and ${defence!.cannons} cannons.`}
+              : defence
+                ? `About ${count(defence.local.soldiers)} defenders on ${formatDate(defence.day, true)}.`
+                : 'No border report.'}
           </p>
           <p className={access.ok ? 'g-good' : 'g-blocked'}>
             {access.ok ? `Can be ${castle ? 'besieged' : 'attacked'}. ` : ''}

@@ -1,3 +1,5 @@
+import { Indicators } from './top-bar.js';
+import { Search } from './navigation.js';
 import { useState } from 'react';
 import {
   armiesOf,
@@ -9,13 +11,15 @@ import {
   formatDate,
   isWinter,
   judgeArmy,
-  militaryOf,
-  oddsAgainst,
+  attackEstimate,
+  levyStrength,
+  defaultExpedition,
+  patrolCost,
+  sendScouts,
+  advanceUntil,
   orderAttack,
   orderSiege,
   raiseArmy,
-  reserveStrength,
-  scoutDefence,
   sendHome,
   siegeOutlook,
   suggestSupplies,
@@ -54,6 +58,8 @@ import {
 export function Dialogs() {
   const { dialog } = useStore();
   if (!dialog) return null;
+  if (dialog.kind === 'SEARCH') return <Search />;
+  if (dialog.kind === 'STATS') return <Indicators />;
   const close = (): void => ui.dialog(null);
   if (dialog.kind === 'ATTACK') {
     return (
@@ -195,8 +201,7 @@ function AttackPlanner({
         (canLevy ? NEW : (idle[0]?.id ?? NEW))),
   );
   const [levy, setLevy] = useState<Levy>(() => {
-    const soldiers = Math.floor((me.reserve.soldiers * 0.8) / 50) * 50;
-    const cannons = me.reserve.cannons;
+    const { soldiers, cannons } = defaultExpedition(game).levy;
     return {
       soldiers,
       cannons,
@@ -233,11 +238,14 @@ function AttackPlanner({
           path: route.path,
         }
       : forecastMarch(game, me.id, from, provinceId, troops, pace);
-  const scouts = scoutDefence(game, provinceId);
+
   const strength = army
     ? judgeArmy(game, army).strength
-    : reserveStrength(game, me.id, troops);
-  const odds = oddsAgainst(strength, scouts);
+    : levyStrength(game, levy);
+  const info =
+    !castle && march
+      ? attackEstimate(game, provinceId, strength, march.days)
+      : null;
   const outlook = castle
     ? siegeOutlook(game, castle.id, troops.soldiers)
     : null;
@@ -265,7 +273,29 @@ function AttackPlanner({
   if (!army && me.reserve.soldiers - levy.soldiers < 1500) {
     warnings.push('Your capital will be left with almost no reserve.');
   }
-  const enemyTotal = militaryOf(game, enemy.id).total;
+  const patrol = game.intelligence?.patrol;
+  function scout() {
+    const result = act((state) => {
+      const sent = sendScouts(state, provinceId);
+      if (sent.ok) advanceUntil(state, patrolCost.days);
+      return sent;
+    });
+    if (!result.ok) return;
+    ui.speed('PAUSED');
+    if (
+      game.decisions.length ||
+      target.ownerId === me.id ||
+      game.ending === 'DEFEAT'
+    )
+      onClose();
+    saveNow();
+    ui.toast(
+      'info',
+      game.intelligence?.patrol
+        ? 'Patrol underway. Resume time after the decision.'
+        : 'Patrol back. Review the updated attack plan.',
+    );
+  }
 
   const go = (): void => {
     let started = '';
@@ -431,19 +461,54 @@ function AttackPlanner({
             </>
           ) : (
             <>
-              <Row label="Defenders">about {count(scouts.soldiers)}</Row>
-              <Row label="Cannons">about {scouts.cannons}</Row>
-              <div
-                className={`g-odds ${odds > 0.6 ? 'g-odds-good' : odds > 0.35 ? '' : 'g-odds-bad'}`}
+              {info ? (
+                <>
+                  <p>
+                    {formatDate(info.day, true)} · {info.source}
+                  </p>
+                  <Row label="Reported garrison">
+                    ~{count(info.local.soldiers)} · {info.local.cannons} guns
+                  </Row>
+                  <div className="g-odds">
+                    <b>{chance(info.odds)}</b>
+                    <span>
+                      against local defenders alone, at departure strength
+                    </span>
+                  </div>
+                  <p>
+                    {info.relief ? (
+                      <>
+                        <strong>{chance(info.relief.odds)} with relief</strong>{' '}
+                        · +{count(info.relief.soldiers)} within{' '}
+                        {info.relief.days} days at forced pace.
+                      </>
+                    ) : (
+                      'No relief in the observed scenario.'
+                    )}
+                  </p>
+                  <p className="g-dim">
+                    After one day, 75% of the capital and half of nearby posts
+                    could march. Help can join up to {WORLD_RULES.battleDays}{' '}
+                    days into battle. Other forces and march fatigue may change
+                    the odds.
+                  </p>
+                </>
+              ) : (
+                <p>No estimate available.</p>
+              )}
+              <Order
+                blocked={
+                  patrol
+                    ? 'Patrol due ' + formatDate(patrol.due, true)
+                    : me.store.food < patrolCost.food
+                      ? 'Not enough food.'
+                      : null
+                }
+                note="Time advances. Refreshes the report and extends the watch for seven days."
+                onClick={scout}
               >
-                <b>{chance(odds)}</b>
-                <span>of such battles are won</span>
-              </div>
-              <p className="g-dim">
-                This counts who is there now. {enemy.name} has about{' '}
-                {count(Math.round(enemyTotal / 500) * 500)} soldiers in all and
-                may send help before you arrive.
-              </p>
+                Send scouts · {patrolCost.days} days · {patrolCost.food} food
+              </Order>
               {target.castleIds.some(
                 (id) => game.castles[id]!.ownerId === target.ownerId,
               ) ? (

@@ -333,10 +333,12 @@ export interface DefenceEstimate {
 export function scoutDefence(
   state: GameState,
   provinceId: string,
+  patrol = false,
 ): DefenceEstimate {
   const pools = defendersOf(state, state.provinces[provinceId]!);
-  const blur =
-    0.92 + 0.16 * chanceOf(`scout|${provinceId}|${state.monthsDone}`);
+  const sample = chanceOf(`scout|${provinceId}|${state.monthsDone}`);
+  // A paid patrol narrows the observation error from +/-8% to +/-2%.
+  const blur = patrol ? 0.98 + 0.04 * sample : 0.92 + 0.16 * sample;
   const sum = (key: keyof Troops): number =>
     pools.reduce((total, pool) => total + pool.troops[key], 0);
   return {

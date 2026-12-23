@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import {
   GeoJSONSource,
+  LngLatBounds,
   Map as MapLibreMap,
   NavigationControl,
   type FilterSpecification,
@@ -51,6 +52,7 @@ export interface MapModel {
     /** Enemies of the player are always shown; others only close up. */
     important: boolean;
     text: string;
+    selected?: boolean;
     /** Camped in this district: drawn beside the city, not on top of it. */
     campId: string | null;
     /** Besieging this castle: drawn in front of its walls. */
@@ -71,7 +73,7 @@ export interface MapPick {
 
 interface MapCanvasProps {
   model: MapModel;
-  focus: { center: [number, number]; zoom?: number } | null;
+  focus: { center: [number, number]; zoom?: number; route?: Position[] } | null;
   /** What was clicked, best match first. More than one if it is unclear. */
   onPick: (picks: MapPick[], x: number, y: number) => void;
   onHover: (pick: MapPick | null, x: number, y: number) => void;
@@ -544,11 +546,14 @@ class Painter {
       this.castleSpots.push({
         id: entry.id,
         at,
-        from: entry.important
-          ? CASTLE_ZOOM.important
-          : entry.tier === 'CITADEL'
-            ? CASTLE_ZOOM.CITADEL
-            : CASTLE_ZOOM.other,
+        from:
+          entry.ring === 'SELECTED'
+            ? 0
+            : entry.important
+              ? CASTLE_ZOOM.important
+              : entry.tier === 'CITADEL'
+                ? CASTLE_ZOOM.CITADEL
+                : CASTLE_ZOOM.other,
       });
       return point(at, {
         id: entry.id,
@@ -565,11 +570,16 @@ class Painter {
       castleKey((entry) => `${entry.color}${entry.siege}${entry.important}`),
     );
     const ringed = features.filter((entry) => entry.properties!.ring);
-    this.write(
-      'rings',
-      ringed,
-      `${this.zoomStep}|${ringed.map((entry) => `${entry.properties!.id}${entry.properties!.ring}`).join()}`,
-    );
+    if (
+      model.selectedId &&
+      !ringed.some((e) => e.properties!.ring === 'SELECTED')
+    ) {
+      const district = DISTRICT_BY_ID.get(model.selectedId);
+      if (district)
+        ringed.push(
+          point(district.center, { id: model.selectedId, ring: 'SELECTED' }),
+        );
+    }
 
     const camps = new Map<string, number>();
     this.armySpots = [];
@@ -586,8 +596,10 @@ class Painter {
           wall ?? map.project(DISTRICT_BY_ID.get(entry.campId!)!.center);
         // Below and to the left, one beside the other.
         at = place(
-          base.x - gap * 0.95 - nth * (gap + 14),
-          base.y + (wall ? 12 : gap * 0.7 + 12),
+          base.x - gap * 0.95 - (nth % 3) * (gap + 14),
+          base.y +
+            (wall ? 12 : gap * 0.7 + 12) +
+            Math.floor(nth / 3) * (gap + 14),
         );
       }
       if (!home) {
@@ -601,10 +613,16 @@ class Painter {
           break;
         }
       }
+      if (entry.selected)
+        ringed.push(point(at, { id: entry.id, ring: 'SELECTED' }));
       this.armySpots.push({
         id: entry.id,
         at,
-        from: entry.important ? ARMY_ZOOM.important : ARMY_ZOOM.other,
+        from: entry.selected
+          ? 0
+          : entry.important
+            ? ARMY_ZOOM.important
+            : ARMY_ZOOM.other,
       });
       return point(at, {
         id: entry.id,
@@ -613,6 +631,7 @@ class Painter {
         icon,
       });
     });
+    this.write('rings', ringed, JSON.stringify(ringed));
     this.write(
       'armies',
       armies,
@@ -733,6 +752,38 @@ export default function MapCanvas({
   const holder = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const painter = useRef<Painter | null>(null);
+  const manual = useRef<number | null>(null);
+  const autoRoute = useRef(false);
+  function frame(
+    map: MapLibreMap,
+    target: NonNullable<MapCanvasProps['focus']>,
+  ) {
+    const { center, route } = target;
+    if (route && route.length > 1) {
+      const bounds = new LngLatBounds();
+      for (const [lng, lat] of route) bounds.extend([lng, lat]);
+      const camera = map.cameraForBounds(bounds, {
+        padding: Math.min(
+          78,
+          Math.floor(
+            Math.min(
+              map.getContainer().clientWidth,
+              map.getContainer().clientHeight,
+            ) / 5,
+          ),
+        ),
+        maxZoom: manual.current ?? 7,
+      });
+      if (camera) {
+        map.jumpTo(camera);
+        return;
+      }
+    }
+    map.jumpTo({
+      center,
+      zoom: manual.current ?? target.zoom ?? map.getZoom(),
+    });
+  }
   const latest = useRef({ model, onPick, onHover, focus });
   latest.current = { model, onPick, onHover, focus };
 
@@ -749,6 +800,31 @@ export default function MapCanvas({
       renderWorldCopies: false,
     });
     mapRef.current = map;
+    const observer = new ResizeObserver(() => {
+      map.resize();
+      const target = latest.current.focus;
+      if (autoRoute.current && target?.route?.length) frame(map, target);
+      else if (target?.route) {
+        const { x, y } = map.project(target.center);
+        if (
+          x < 55 ||
+          y < 55 ||
+          x > map.getContainer().clientWidth - 55 ||
+          y > map.getContainer().clientHeight - 55
+        )
+          map.jumpTo({ center: target.center });
+      }
+    });
+    observer.observe(holder.current!);
+    map.on('zoomend', (e) => {
+      if (e.originalEvent) {
+        manual.current = map.getZoom();
+        autoRoute.current = false;
+      }
+    });
+    map.on('dragstart', () => {
+      autoRoute.current = false;
+    });
     map.touchZoomRotate.disableRotation();
     map.addControl(
       new NavigationControl({ showCompass: false }),
@@ -776,6 +852,15 @@ export default function MapCanvas({
       const best = icons[0]?.far ?? 0;
       // Only what is about as close as the nearest is in doubt.
       const near = icons.filter((entry) => entry.far - best < 7);
+      // Coastal city centres may lie outside the simplified land polygons.
+      const selected = latest.current.model.selectedId;
+      const city = selected && DISTRICT_BY_ID.get(selected);
+      if (
+        city &&
+        near.length === 0 &&
+        map.project(city.center).dist(event.point) <= 15
+      )
+        return [{ kind: 'PROVINCE', id: city.id }];
       const land = map.queryRenderedFeatures(event.point, {
         layers: ['land'],
       })[0]?.properties?.id as unknown;
@@ -812,6 +897,7 @@ export default function MapCanvas({
     return () => {
       painter.current = null;
       mapRef.current = null;
+      observer.disconnect();
       map.remove();
     };
   }, []);
@@ -821,8 +907,14 @@ export default function MapCanvas({
   }, [model]);
 
   useEffect(() => {
+    autoRoute.current = !!focus?.route?.length;
     if (!focus) return;
     const map = mapRef.current;
+    if (map && focus.route) {
+      map.resize();
+      frame(map, focus);
+      return;
+    }
     map?.flyTo({
       center: focus.center,
       zoom: Math.max(focus.zoom ?? 5, map.getZoom()),

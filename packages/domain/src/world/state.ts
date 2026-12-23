@@ -10,6 +10,7 @@ import { WORLD_RULES, type Difficulty } from './rules.js';
  * data, so a saved game is simply this object written as JSON.
  */
 export interface GameState {
+  intelligence?: import('./intelligence.js').Intelligence;
   format: 'empire-campaign';
   version: 1;
   seed: string;
@@ -246,6 +247,11 @@ export type MissionKind =
   | 'MOVE';
 
 export interface Mission {
+  /** The column was sighted on its current approach. */
+  spotted?: boolean;
+  /** Interpolation origin after a pace change. The real start date stays fixed. */
+  progressOrigin?: number;
+  briefing?: import('./intelligence.js').Briefing;
   kind: MissionKind;
   provinceId: string;
   castleId: string | null;
@@ -348,6 +354,7 @@ export interface War {
 }
 
 export interface PendingBattle {
+  briefing?: import('./intelligence.js').Briefing;
   id: string;
   day: number;
   provinceId: string;
@@ -432,6 +439,13 @@ export interface BattleReport {
 export type PeaceTerms = 'WHITE' | 'DEMAND_TRIBUTE' | 'OFFER_TRIBUTE';
 
 export type Decision =
+  | {
+      id: string;
+      kind: 'COLUMN';
+      armyId: string;
+      soldiers: number;
+      day: number;
+    }
   | { id: string; kind: 'BATTLE'; battleId: string }
   | { id: string; kind: 'REPORT'; reportId: string }
   | { id: string; kind: 'THREAT'; armyId: string; provinceId: string }

@@ -1,3 +1,5 @@
+import { departure, slowdownDays, surveyFrontier } from './intelligence.js';
+
 import type { ArmyStats, MarchPace, RationPolicy } from '../army.js';
 import {
   autoResolveBattle,
@@ -10,6 +12,7 @@ import {
 import { winChance } from '../army.js';
 import {
   dailyFood,
+  idleArmies,
   defendersOf,
   gunScaleFor,
   judgeArmy,
@@ -446,7 +449,8 @@ export function turnOff(
   state: GameState,
   army: FieldArmy,
 ): { provinceId: string; detour: Detour | null } {
-  const { path, startDay, arriveDay } = army.mission!;
+  const { path, arriveDay } = army.mission!;
+  const startDay = army.mission!.progressOrigin ?? army.mission!.startDay;
   const legs = path.slice(1).map((id, index) => legKm(state, path[index]!, id));
   const total = legs.reduce((sum, km) => sum + km, 0);
   const days = Math.max(1, arriveDay - startDay);
@@ -604,6 +608,68 @@ export function forecastMarch(
   };
 }
 
+/** Preview the actual levy without moving the king or spending supplies. */
+export function levyStrength(state: GameState, levy: Levy) {
+  const me = state.realms[state.playerId]!;
+  const preview = {
+    ...state,
+    armies: {},
+    realms: {
+      ...state.realms,
+      [me.id]: { ...me, store: { ...me.store }, reserve: { ...me.reserve } },
+    },
+  };
+  const raised = raiseArmy(preview, me.id, levy);
+  return raised.ok ? judgeArmy(preview, raised.value).strength : 0;
+}
+
+export function defaultExpedition(state: GameState) {
+  const me = state.realms[state.playerId]!;
+  const army = idleArmies(state, me.id)
+    .filter((a) => a.role !== 'COLUMN')
+    .sort((a, b) => armySoldiers(b) - armySoldiers(a))[0];
+  const soldiers = Math.floor((me.reserve.soldiers * 0.8) / 50) * 50;
+  const cannons = me.reserve.cannons;
+  const levy = {
+    soldiers,
+    cannons,
+    king: true,
+    ...suggestSupplies(me, soldiers, cannons),
+  };
+  const troops = army
+    ? { soldiers: armySoldiers(army), cannons: armyCannons(army) }
+    : levy;
+  return {
+    army,
+    levy,
+    troops,
+    strength: army
+      ? judgeArmy(state, army).strength
+      : levyStrength(state, levy),
+  };
+}
+
+export function slowAdvance(state: GameState, id: string): Outcome<number> {
+  const army = state.armies[id];
+  const m = army?.mission;
+  if (
+    !army ||
+    army.realmId !== state.playerId ||
+    m?.kind !== 'ATTACK' ||
+    !state.decisions.some((d) => d.kind === 'COLUMN' && d.armyId === id) ||
+    m.arriveDay <= state.day
+  )
+    return refuse('No attack to slow.');
+  // Preserve distance already covered when stretching the remaining journey.
+  const remaining = m.arriveDay - state.day;
+  const delay = slowdownDays(m, state.day);
+  const origin = m.progressOrigin ?? m.startDay;
+  m.progressOrigin = origin - ((state.day - origin) * delay) / remaining;
+  m.arriveDay += delay;
+  army.pace = 'CAREFUL';
+  return done(m.arriveDay);
+}
+
 /** Marches on an enemy city, declaring war first if there is peace. */
 export function orderAttack(
   state: GameState,
@@ -633,6 +699,15 @@ export function orderAttack(
     [army.realmId, target.ownerId],
     provinceId,
   );
+  if (army.realmId === state.playerId) {
+    const briefing = departure(
+      state,
+      army,
+      provinceId,
+      order.value.arriveDay - state.day,
+    );
+    if (briefing) order.value.briefing = briefing;
+  }
   announceThreat(state, army, provinceId);
   return order;
 }
@@ -1301,7 +1376,16 @@ function arrive(state: GameState, army: FieldArmy): void {
     return;
   }
   settle();
-  startBattle(state, army, target.id, war, target.ownerId, mission.naval);
+  startBattle(
+    state,
+    army,
+    target.id,
+    war,
+    target.ownerId,
+    mission.naval,
+    undefined,
+    mission.briefing,
+  );
 }
 
 /** Columns called to the same muster become one army when they meet. */
@@ -1428,6 +1512,7 @@ function startBattle(
   defenderId: string,
   naval: boolean,
   field?: PendingBattle['field'],
+  briefing?: PendingBattle['briefing'],
 ): void {
   lateArrivals(state, army, provinceId, field ? null : defenderId);
   const battle: PendingBattle = {
@@ -1441,6 +1526,7 @@ function startBattle(
     naval,
     seed: `${state.seed}|${state.nextId}|${state.day}`,
     ...(field ? { field } : {}),
+    ...(briefing ? { briefing } : {}),
   };
   state.battles[battle.id] = battle;
   army.status = 'BATTLE';
@@ -2149,6 +2235,8 @@ export function captureCity(
       ),
     );
   }
+  if (victor.id === state.playerId || loser.id === state.playerId)
+    surveyFrontier(state, true);
   (war.gains[victor.id] ??= []).push(province.name);
   stage(
     state,

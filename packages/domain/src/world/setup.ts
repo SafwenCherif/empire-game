@@ -1,3 +1,4 @@
+import { surveyFrontier } from './intelligence.js';
 import {
   CASTLES,
   geometryContainsPoint,
@@ -440,5 +441,6 @@ export function createCampaign(
     [player.id],
     home.id,
   );
+  surveyFrontier(state);
   return state;
 }

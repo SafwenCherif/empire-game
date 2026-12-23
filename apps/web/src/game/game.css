@@ -397,10 +397,6 @@
   border-left: 1px solid var(--edge);
 }
 
-.g:has(.g-inspector) .maplibregl-ctrl-bottom-right {
-  right: min(350px, 88vw);
-}
-
 .g-panel > header {
   position: sticky;
   z-index: 1;
@@ -1030,19 +1026,6 @@
 
 /* ---------------------------------------------------------------- council */
 
-.g-council {
-  position: absolute;
-  z-index: 7;
-  bottom: 14px;
-  left: 14px;
-  width: min(400px, calc(100vw - 28px));
-  max-height: calc(100vh - 135px);
-  overflow-y: auto;
-  border: 1px solid var(--edge);
-  background: rgba(20, 32, 33, 0.95);
-  scrollbar-width: thin;
-}
-
 .g-council-head {
   display: flex;
   justify-content: space-between;
@@ -1098,7 +1081,7 @@
   color: var(--gold);
 }
 
-.g-council .g-news {
+.g-advisers .g-news {
   padding: 10px 14px 13px;
   border-top: 1px solid var(--edge);
 }
@@ -1288,7 +1271,7 @@
 .g-toasts {
   position: absolute;
   z-index: 80;
-  bottom: 22px;
+  bottom: 55px;
   left: 50%;
   display: grid;
   gap: 7px;
@@ -1491,9 +1474,6 @@
   .g-columns,
   .g-help {
     grid-template-columns: 1fr;
-  }
-  .g-council {
-    width: min(330px, calc(100vw - 28px));
   }
 }
 
@@ -1771,5 +1751,220 @@
 
   .g-amount > div {
     grid-column: 1 / 4;
+  }
+}
+
+/* The campaign map occupies its own grid cell. Panels never cover its canvas. */
+.g {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+.g-top {
+  position: relative;
+  grid-row: 1;
+}
+.g-board {
+  grid-row: 2;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+.g-map-space {
+  position: relative;
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  overflow: hidden;
+  isolation: isolate;
+}
+.g-board .g-panel,
+.g-board .g-inspector {
+  position: relative;
+  inset: auto;
+  grid-row: 1;
+  min-height: 0;
+}
+.g-board .g-panel {
+  grid-column: 1;
+  width: min(460px, 36vw);
+}
+.g-board .g-inspector {
+  grid-column: 3;
+  width: min(350px, 30vw);
+}
+.g-board[data-single='true']:has(.g-inspector) .g-panel,
+.g-board[data-expanded='false'] .g-inspector {
+  display: none;
+}
+
+.g-dock {
+  grid-row: 3;
+  display: flex;
+  align-items: stretch;
+  background: var(--base);
+  border-top: 1px solid var(--edge);
+}
+.g-dock button,
+.g-tools button {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  white-space: nowrap;
+  padding: 8px 14px;
+  background: none;
+  border: 0;
+  border-left: 1px solid var(--edge);
+}
+.g-dock button:hover,
+.g-tools button:hover,
+.g-dock button[aria-expanded='true'] {
+  background: var(--raised);
+}
+.g-dock .g-council-head {
+  justify-content: start;
+  flex: 1;
+  min-width: 0;
+}
+.g-dock .g-summary {
+  min-width: 0;
+  max-width: 35%;
+}
+.g-council-head span,
+.g-summary strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.g-summary span,
+.g-tools button {
+  color: var(--gold);
+}
+.g-tools {
+  display: grid;
+}
+.g-tools button {
+  font-size: 13px;
+  padding: 3px 12px;
+}
+.g-indicators {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.g-indicators .g-stat {
+  max-width: none;
+  min-height: 80px;
+}
+.g-indicators .g-stat :is(span, small) {
+  display: block;
+}
+.g-search {
+  width: 100%;
+  padding: 10px;
+  background: var(--raised);
+  color: var(--text);
+  border: 1px solid var(--edge);
+  position: sticky;
+  top: 0;
+}
+.g-tip {
+  max-height: min(200px, 100%);
+  max-width: 100%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.g-home-ref {
+  display: none;
+}
+.g-board[data-panel='MILITARY'][data-single='false'] .g-home-count {
+  display: none;
+}
+.g-board[data-panel='MILITARY'][data-single='false'] .g-home-ref {
+  display: inline;
+}
+.g-veil ~ .g-toasts {
+  bottom: auto;
+  top: 6px;
+  max-height: 15vh;
+  overflow: hidden;
+}
+.g-modal > footer {
+  max-height: 40vh;
+  overflow: auto;
+}
+.g-modal > header {
+  max-height: 25vh;
+  overflow: auto;
+}
+.g-modal-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (width < 1200px) {
+  .g-board .g-panel {
+    width: min(450px, 49vw);
+  }
+  .g-board .g-inspector {
+    width: min(350px, 44vw);
+  }
+  .g-tabs button {
+    padding: 7px 9px;
+    font-size: 13px;
+  }
+  .g-title {
+    min-width: 0;
+    max-width: 150px;
+  }
+  .g-clock {
+    padding-inline: 7px;
+  }
+  .g-stats .g-stat {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding-inline: 5px;
+  }
+  .g-stats .g-stat b {
+    font-size: 15px;
+  }
+  .g-dock button {
+    padding: 7px 9px;
+    font-size: 13px;
+  }
+}
+@media (max-width: 920px) {
+  .g-tabs button {
+    padding-inline: 6px;
+    font-size: 12px;
+  }
+  .g-stats .g-stat {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .g-title {
+    max-width: 110px;
+  }
+  .g-tools button {
+    padding-inline: 6px;
+  }
+}
+@media (max-height: 660px) {
+  .g-modal > header,
+  .g-modal > footer,
+  .g-modal-body {
+    padding: 10px 14px;
+  }
+  .g-modal > header h2 {
+    font-size: 21px;
+  }
+  .g-modal > footer {
+    gap: 6px;
+  }
+  .g-modal > footer .g-order {
+    flex: 1 1 145px;
+  }
+  .g-command-side {
+    position: static;
   }
 }

@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { CouncilBox } from './council.js';
+import { Dock, useCompact } from './navigation.js';
 import { Decisions } from './decisions.js';
 import { Dialogs } from './dialogs.js';
 import { GameMap } from './game-map.js';
@@ -12,28 +12,54 @@ import { TopBar } from './top-bar.js';
 const SPEED_KEYS = { '1': 'NORMAL', '2': 'FAST', '3': 'VERY_FAST' } as const;
 
 export function GameApp() {
-  const { toasts, scene } = useStore();
+  const { toasts, scene, selection, detail, panel } = useStore();
+  const small = useCompact();
+  const expanded =
+    !!selection && (detail === 'OPEN' || (detail === 'AUTO' && !small));
 
   useEffect(() => runClock(), []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
-      const target = event.target as HTMLElement | null;
-      if (target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName)) {
+      const store = getStore();
+      if (
+        store.scene ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        event.defaultPrevented
+      )
+        return;
+      if (event.key === 'Escape') {
+        if (store.dialog) ui.dialog(null);
+        else if (!store.game?.decisions.length) ui.back();
+        event.preventDefault();
         return;
       }
-      const store = getStore();
-      // The 3D scenes have keys of their own.
-      if (store.scene || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        store.dialog ||
+        store.game?.decisions.length ||
+        target?.isContentEditable ||
+        target?.closest('input,textarea,select') ||
+        (event.key === ' ' && target?.closest('button'))
+      )
+        return;
+      if (event.key === '/') {
+        ui.dialog({ kind: 'SEARCH' });
+        event.preventDefault();
+        return;
+      }
+      if (event.key.toLowerCase() === 'c') {
+        ui.capital();
+        event.preventDefault();
+        return;
+      }
       if (event.key === ' ') {
         ui.speed(store.speed === 'PAUSED' ? 'NORMAL' : 'PAUSED');
       } else if (event.key in SPEED_KEYS) {
         ui.speed(SPEED_KEYS[event.key as keyof typeof SPEED_KEYS]);
       } else if (event.key.toLowerCase() === 'm') ui.speed('SKIP');
-      else if (event.key === 'Escape') {
-        if (store.dialog) ui.dialog(null);
-        else if (store.panel) ui.panel(store.panel);
-        else ui.select(null);
-      } else return;
+      else return;
       event.preventDefault();
     };
     const onHide = (): void => {
@@ -49,11 +75,18 @@ export function GameApp() {
 
   return (
     <main className="g">
-      <GameMap />
       <TopBar />
-      <Panel />
-      <CouncilBox />
-      <Inspector />
+      <div
+        className="g-board"
+        data-panel={panel}
+        data-expanded={expanded}
+        data-single={small && expanded && !!panel}
+      >
+        <GameMap />
+        <Panel />
+        <Inspector />
+      </div>
+      <Dock expanded={expanded} />
       {scene ? <Scenes /> : null}
       <Dialogs />
       <Decisions />

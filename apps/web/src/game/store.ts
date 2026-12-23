@@ -16,6 +16,7 @@ import { DISTRICTS } from './world.js';
 
 export type Speed = 'PAUSED' | 'NORMAL' | 'FAST' | 'VERY_FAST' | 'SKIP';
 export type PanelId =
+  | 'COUNCIL'
   | 'OVERVIEW'
   | 'ECONOMY'
   | 'MILITARY'
@@ -31,6 +32,8 @@ export type Selection =
   | { kind: 'ARMY'; id: string }
   | { kind: 'REALM'; id: string };
 export type Dialog =
+  | { kind: 'SEARCH' }
+  | { kind: 'STATS' }
   | {
       kind: 'ATTACK';
       provinceId: string;
@@ -65,13 +68,18 @@ export interface Toast {
   text: string;
 }
 
-interface Store {
+interface View {
+  panel: PanelId | null;
+  selection: Selection | null;
+  detail: 'AUTO' | 'OPEN' | 'COMPACT';
+}
+interface Store extends View {
+  trail: View[];
   /** The one world. It is changed in place; `version` tells the views. */
   game: GameState | null;
   version: number;
   speed: Speed;
-  panel: PanelId | null;
-  selection: Selection | null;
+
   dialog: Dialog | null;
   scene: Scene | null;
   toasts: Toast[];
@@ -81,7 +89,8 @@ interface Store {
   saveError: string | null;
 }
 
-const SAVE_KEY = 'empire-v3-campaign';
+const SAVE_KEY = 'empire-v4-campaign';
+const campaignText = () => readFlag(SAVE_KEY) ?? readFlag('empire-v3-campaign');
 const FILMS_KEY = 'empire-v3-films';
 
 const readFlag = (key: string): string | null => {
@@ -96,6 +105,8 @@ let store: Store = {
   game: null,
   version: 0,
   speed: 'PAUSED',
+  detail: 'AUTO',
+  trail: [],
   panel: null,
   selection: null,
   dialog: null,
@@ -132,16 +143,43 @@ export function useGame(): GameState {
 
 // ----------------------------------------------------------------- actions
 
+function navigate(next: Partial<View>) {
+  const { panel, selection, detail, trail } = store;
+  set({ ...next, trail: [...trail.slice(-19), { panel, selection, detail }] });
+}
 export const ui = {
+  back(): void {
+    const previous = store.trail.at(-1);
+    if (!previous) {
+      set({ selection: null, panel: null, detail: 'AUTO' });
+      return;
+    }
+    set({ ...previous, trail: store.trail.slice(0, -1) });
+    if (previous.selection) ui.flyTo(previous.selection);
+  },
   panel(panel: PanelId | null): void {
-    set({ panel: store.panel === panel ? null : panel });
+    if (!panel || panel === store.panel) set({ panel: null, detail: 'AUTO' });
+    else ui.openPanel(panel);
   },
   openPanel(panel: PanelId): void {
-    set({ panel });
+    navigate({ panel, detail: 'AUTO' });
+  },
+  detail(open: boolean): void {
+    if (open) navigate({ detail: 'OPEN' });
+    else set({ detail: 'COMPACT' });
+  },
+  capital(): void {
+    const id = store.game?.realms[store.game.playerId]?.capitalId;
+    if (id) ui.select({ kind: 'PROVINCE', id }, true);
+    else ui.toast('info', 'You hold no capital.');
   },
   select(selection: Selection | null, fly = false): void {
-    set({ selection });
-    if (fly && selection) ui.flyTo(selection);
+    if (!selection) {
+      set({ selection: null, detail: 'AUTO' });
+      return;
+    }
+    navigate({ selection, detail: 'OPEN' });
+    if (fly) ui.flyTo(selection);
   },
   flyTo(selection: Selection): void {
     const { game } = store;
@@ -221,6 +259,8 @@ function open(game: GameState): void {
     game,
     version: store.version + 1,
     speed: 'PAUSED',
+    detail: 'AUTO',
+    trail: [],
     panel: null,
     selection: home ? { kind: 'PROVINCE', id: home } : null,
     dialog: null,
@@ -260,7 +300,7 @@ export interface SavedInfo {
 }
 /** A glance at the automatic save, for the start screen. */
 export function savedCampaign(): SavedInfo | null {
-  const text = readFlag(SAVE_KEY);
+  const text = campaignText();
   if (!text) return null;
   try {
     const game = JSON.parse(text) as GameState;
@@ -272,7 +312,7 @@ export function savedCampaign(): SavedInfo | null {
 }
 
 export function continueCampaign(): Outcome<GameState> {
-  const text = readFlag(SAVE_KEY);
+  const text = campaignText();
   if (!text) return { ok: false, reason: 'There is no saved campaign.' };
   return loadCampaign(text);
 }

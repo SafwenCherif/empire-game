@@ -1,4 +1,5 @@
 export * from './rules.js';
+export * from './intelligence.js';
 export * from './state.js';
 export * from './geography.js';
 export * from './powers.js';

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef, useId, type ReactNode } from 'react';
 
 /** The small set of parts every panel is built from. */
 
@@ -324,20 +324,56 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
 }) {
+  const ref = useRef<HTMLElement>(null);
+  const heading = useId();
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    const prior = document.activeElement;
+    if (!dialog.contains(prior)) dialog.focus();
+    return () => {
+      if (prior instanceof HTMLElement && !dialog.contains(prior))
+        prior.focus({ preventScroll: true });
+    };
+  }, []);
   return (
     <div className="g-veil">
       <section
         className={`g-modal${wide ? ' g-wide' : ''}`}
         role="dialog"
+        tabIndex={-1}
+        ref={ref}
+        aria-labelledby={heading}
         aria-modal="true"
         onKeyDown={(event) => {
-          if (event.key === 'Escape' && onClose) onClose();
+          if (event.key === 'Tab') {
+            const buttons = Array.from(
+              event.currentTarget.querySelectorAll<HTMLElement>(
+                'button:enabled,input:enabled,select:enabled,textarea:enabled,a[href],[tabindex="0"]',
+              ),
+            ).filter((el) => el.getClientRects().length);
+            const first = buttons[0],
+              last = buttons.at(-1);
+            if (
+              event.shiftKey &&
+              (event.target === first || event.target === event.currentTarget)
+            ) {
+              event.preventDefault();
+              last?.focus();
+            } else if (!event.shiftKey && event.target === last) {
+              event.preventDefault();
+              first?.focus();
+            }
+          }
+          if (event.key === 'Escape' && onClose) {
+            event.stopPropagation();
+            onClose();
+          }
         }}
       >
         <header>
           <div>
             {kicker ? <p>{kicker}</p> : null}
-            <h2>{title}</h2>
+            <h2 id={heading}>{title}</h2>
           </div>
           {onClose ? (
             <button className="g-close" aria-label="Close" onClick={onClose}>

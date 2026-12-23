@@ -1,3 +1,4 @@
+import { updateScouts } from './intelligence.js';
 import { governRealm, leadArmies, respondToThreats } from './ai.js';
 import { raiseMatters } from './council.js';
 import { driftRelations } from './diplomacy.js';
@@ -23,6 +24,7 @@ export function advanceDay(state: GameState): void {
   const month = Math.floor(state.day / WORLD_RULES.daysPerMonth);
   // Counted, not merely detected: a month is closed exactly once.
   while (state.monthsDone < month) closeWorldMonth(state);
+  updateScouts(state);
 }
 
 function closeWorldMonth(state: GameState): void {

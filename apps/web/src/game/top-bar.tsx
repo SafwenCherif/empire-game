@@ -9,7 +9,15 @@ import {
   satisfactionOf,
 } from '@empire/domain';
 import { isHeld, ui, useGame, useStore, type PanelId } from './store.js';
-import { count, Icon, plural, signed, Swatch, type IconName } from './ui.js';
+import {
+  Modal,
+  count,
+  Icon,
+  plural,
+  signed,
+  Swatch,
+  type IconName,
+} from './ui.js';
 
 const TABS: { id: PanelId; label: string }[] = [
   { id: 'OVERVIEW', label: 'Empire' },
@@ -48,7 +56,14 @@ function Stat({
   hint: string;
 }) {
   return (
-    <button className="g-stat" title={hint} onClick={() => ui.openPanel(panel)}>
+    <button
+      className="g-stat"
+      title={hint}
+      onClick={() => {
+        ui.dialog(null);
+        ui.openPanel(panel);
+      }}
+    >
       <Icon name={icon} />
       <span>{label}</span>
       <b className={tone ? `g-${tone}` : undefined}>{value}</b>
@@ -64,7 +79,7 @@ export function TopBar() {
   const store = useStore();
   const realm = game.realms[game.playerId]!;
   const force = militaryOf(game, realm.id);
-  const mood = satisfactionOf(game, realm.id);
+
   const ledger = realm.ledger;
   const wars = Object.values(game.wars).filter(
     (war) =>
@@ -95,30 +110,16 @@ export function TopBar() {
             panel="ECONOMY"
             hint="Gold in the central treasury, and what the last month added or cost."
           />
-          <Stat
-            icon="people"
-            label="Population"
-            value={count(populationOf(game, realm.id))}
-            note={`${plural(provincesOf(game, realm.id).length, 'city', 'cities')}, ${plural(castlesOf(game, realm.id).length, 'castle')}`}
-            panel="TERRITORIES"
-            hint="Civilians in all of your territories."
-          />
+
           <Stat
             icon="soldiers"
             label="Soldiers"
             value={count(force.total)}
-            note={`${count(force.reserve)} in reserve`}
+
             panel="MILITARY"
-            hint="Every living soldier, and how many wait in the capital."
+            hint="All soldiers. Open Military for the distribution."
           />
-          <Stat
-            icon="cannons"
-            label="Cannons"
-            value={count(force.cannons)}
-            note={`${count(realm.store.powder)} powder`}
-            panel="MILITARY"
-            hint="All cannons of the empire, and gunpowder in the arsenal."
-          />
+
           <Stat
             icon="food"
             label="Food"
@@ -130,29 +131,20 @@ export function TopBar() {
             panel="ECONOMY"
             hint="Food in the central granaries."
           />
-          <Stat
-            icon="mood"
-            label="Satisfaction"
-            value={`${Math.round(mood)}%`}
-            {...(ledger
-              ? {
-                  note:
-                    Math.abs(ledger.satisfactionChange) < 0.05
-                      ? 'steady'
-                      : `${ledger.satisfactionChange > 0 ? 'rising' : 'falling'}`,
-                }
-              : {})}
-            {...(mood < 45 ? { tone: 'bad' as const } : {})}
-            panel="ECONOMY"
-            hint="How content your people are. It drives taxes, recruits and growth."
-          />
-          <Stat
-            icon="power"
-            label="Power"
-            value={count(powerOf(game, realm.id).total)}
-            panel="RANKINGS"
-            hint="Military and economic power together."
-          />
+        </div>
+        <div className="g-tools">
+          <button
+            aria-haspopup="dialog"
+            onClick={() => ui.dialog({ kind: 'SEARCH' })}
+          >
+            Search /
+          </button>
+          <button
+            aria-haspopup="dialog"
+            onClick={() => ui.dialog({ kind: 'STATS' })}
+          >
+            Indicators
+          </button>
         </div>
         <div className="g-clock">
           <time title={`Day ${date.day}`}>
@@ -207,5 +199,58 @@ export function TopBar() {
         </button>
       </nav>
     </header>
+  );
+}
+
+export function Indicators() {
+  const game = useGame();
+  const realm = game.realms[game.playerId]!;
+  const ledger = realm.ledger;
+  const mood = satisfactionOf(game, realm.id);
+  const force = militaryOf(game, realm.id);
+  return (
+    <Modal title="Empire indicators" onClose={() => ui.dialog(null)}>
+      <div className="g-indicators">
+        <Stat
+          icon="people"
+          label="Population"
+          value={count(populationOf(game, realm.id))}
+          note={`${plural(provincesOf(game, realm.id).length, 'city', 'cities')}, ${plural(castlesOf(game, realm.id).length, 'castle')}`}
+          panel="TERRITORIES"
+          hint="Civilians in all of your territories."
+        />
+        <Stat
+          icon="cannons"
+          label="Cannons"
+          value={count(force.cannons)}
+          note={`${count(realm.store.powder)} powder`}
+          panel="MILITARY"
+          hint="All cannons of the empire, and gunpowder in the arsenal."
+        />
+        <Stat
+          icon="mood"
+          label="Satisfaction"
+          value={`${Math.round(mood)}%`}
+          {...(ledger
+            ? {
+                note:
+                  Math.abs(ledger.satisfactionChange) < 0.05
+                    ? 'steady'
+                    : `${ledger.satisfactionChange > 0 ? 'rising' : 'falling'}`,
+              }
+            : {})}
+          {...(mood < 45 ? { tone: 'bad' as const } : {})}
+          panel="ECONOMY"
+          hint="How content your people are. It drives taxes, recruits and growth."
+        />
+        <Stat
+          icon="power"
+          label="Power"
+          value={count(powerOf(game, realm.id).total)}
+          panel="RANKINGS"
+          hint="Military and economic power together."
+        />
+      </div>
+    </Modal>
   );
 }

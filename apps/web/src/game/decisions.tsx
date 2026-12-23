@@ -1,6 +1,10 @@
 import { useState } from 'react';
 import {
   answer,
+  slowAdvance,
+  slowdownDays,
+  haltArmy,
+  oddsAgainst,
   armyCannons,
   armySoldiers,
   ARMY_STAT_KEYS,
@@ -51,6 +55,7 @@ import {
   count,
   percent,
   plural,
+  signed,
 } from './ui.js';
 
 /** The one open question. The clock waits until it has an answer. */
@@ -60,6 +65,8 @@ export function Decisions() {
   const decision = game.decisions[0];
   if (!decision || dialog || scene) return null;
   switch (decision.kind) {
+    case 'COLUMN':
+      return <ColumnAlert decision={decision} key={decision.id} />;
     case 'BATTLE':
       return <BattleCall key={decision.id} battleId={decision.battleId} />;
     case 'REPORT': {
@@ -118,6 +125,60 @@ function Gone({ id }: { id: string }) {
 type Of<K extends Decision['kind']> = Extract<Decision, { kind: K }>;
 
 // ------------------------------------------------------------------ battle
+
+function ColumnAlert({ decision }: { decision: Of<'COLUMN'> }) {
+  const game = useGame();
+  const [support, setSupport] = useState(false);
+  const army = game.armies[decision.armyId];
+  const m = army?.mission;
+  if (!army || m?.kind !== 'ATTACK') return <Gone id={decision.id} />;
+  if (support)
+    return (
+      <Mobilise
+        goal={{ kind: 'ARMY', id: army.id }}
+        onClose={() => setSupport(false)}
+        onSent={() => close(decision.id)}
+      />
+    );
+  return (
+    <Modal
+      title={'Column spotted near ' + game.provinces[m.provinceId]!.name}
+      kicker={formatDate(decision.day, true)}
+    >
+      <p>
+        Scouts sighted roughly {count(decision.soldiers)} soldiers on the
+        approach. Their orders are unknown. Your arrival is due{' '}
+        {formatDate(m.arriveDay, true)}.
+      </p>
+      <Order main onClick={() => close(decision.id)}>
+        Continue the march
+      </Order>
+      <Order
+        note="Careful pace reduces daily fatigue but gives reinforcements more time."
+        onClick={() => {
+          if (act((state) => slowAdvance(state, army.id)).ok)
+            close(decision.id);
+        }}
+      >
+        Slow down (+{slowdownDays(m, game.day)} days)
+      </Order>
+      <Order
+        note="Choose troops and check their arrival dates."
+        onClick={() => setSupport(true)}
+      >
+        Request support
+      </Order>
+      <Order
+        note="Return to friendly ground. The war continues."
+        onClick={() => {
+          if (act((state) => haltArmy(state, army.id)).ok) close(decision.id);
+        }}
+      >
+        Break off the attack
+      </Order>
+    </Modal>
+  );
+}
 
 const STAT_LABELS = {
   training: 'Training',
@@ -197,6 +258,15 @@ function BattleCall({ battleId }: { battleId: string }) {
   const mine = attacking ? attackerWins : 1 - attackerWins;
   const castle = battle.field ? game.castles[battle.field.castleId]! : null;
   const enemy = game.realms[attacking ? battle.defenderId : battle.attackerId]!;
+  const before = battle.briefing;
+  const defending = sides.defenders.reduce(
+    (sum, p) => sum + p.troops.soldiers,
+    0,
+  );
+  const field = sides.defenders
+    .filter((p) => p.kind === 'ARMY')
+    .reduce((sum, p) => sum + p.troops.soldiers, 0);
+  const current = sides.army;
   const instant = (): void =>
     change((state) => {
       const outcome = resolveByEngine(state, battleId);
@@ -269,6 +339,45 @@ function BattleCall({ battleId }: { battleId: string }) {
             : 'Walls and streets help the defenders.'}
         </span>
       </div>
+      {attacking && before ? (
+        <section>
+          <h3>Arrival report</h3>
+          <p>
+            {formatDate(before.day, true)} · {before.source} at departure.
+            Against ~{count(before.local.soldiers)} local defenders,{' '}
+            {chance(before.odds)}.{' '}
+            {before.relief
+              ? 'With possible relief of ' +
+                count(before.relief.soldiers) +
+                ', ' +
+                chance(before.relief.odds) +
+                '.'
+              : 'No relief in the observed scenario.'}
+          </p>
+          <p>
+            Now facing {count(defending)} (
+            {signed(defending - before.local.soldiers)} vs. estimate).{' '}
+            {count(defending - field)} local troops and {count(field)} field
+            troops are present. The difference can include reinforcements and
+            scouting error.
+          </p>
+          <p>
+            Your march · {count(before.soldiers)} →{' '}
+            {count(armySoldiers(current))} soldiers · fatigue{' '}
+            {count(before.fatigue)} → {count(current.fatigue)} · health{' '}
+            {count(before.health)} → {count(current.health)} · base morale{' '}
+            {count(before.morale)} → {count(current.morale)}. Combat morale
+            includes leadership and home ground bonuses.
+          </p>
+          <p>
+            With your current condition against the original estimate alone,{' '}
+            {chance(
+              oddsAgainst(strengthOfPools(sides.attackers), before.local),
+            )}
+            . Against everyone now present, {chance(mine)}.
+          </p>
+        </section>
+      ) : null}
       <div className="g-columns">
         <Side
           title={attacking ? 'You attack with' : 'You defend with'}

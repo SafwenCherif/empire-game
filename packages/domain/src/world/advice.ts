@@ -1,9 +1,9 @@
+import { attackEstimate, lastReport } from './intelligence.js';
+import { defaultExpedition, forecastMarch } from './war.js';
 import {
   idleArmies,
-  judgeArmy,
   militaryOf,
   oddsAgainst,
-  reserveStrength,
   satisfactionOf,
   scoutDefence,
 } from './forces.js';
@@ -160,18 +160,8 @@ export function adviceFor(state: GameState): Advice[] {
 
   // Chances to expand: the best target for the best force.
   const idle = idleArmies(state, realm.id);
-  const best = idle
-    .map((army) => ({ army, judged: judgeArmy(state, army) }))
-    .sort((a, b) => b.judged.strength - a.judged.strength)[0];
-  const homeStrength = reserveStrength(state, realm.id, {
-    soldiers: realm.reserve.soldiers * 0.85,
-    cannons: realm.reserve.cannons,
-  });
-  const strength = Math.max(best?.judged.strength ?? 0, homeStrength);
-  const soldiers = Math.max(
-    best ? armySoldiers(best.army) : 0,
-    realm.reserve.soldiers * 0.85,
-  );
+  const { army, troops, strength } = defaultExpedition(state);
+  const soldiers = troops.soldiers;
   // Places an army is already on its way to need no advice.
   const underway = new Set(
     armies.flatMap((army) => (army.mission ? [army.mission.provinceId] : [])),
@@ -181,7 +171,9 @@ export function adviceFor(state: GameState): Advice[] {
     .map((province) => ({
       province,
       block: politicalBlock(state, realm.id, province.ownerId),
-      odds: oddsAgainst(strength, scoutDefence(state, province.id)),
+      odds: lastReport(state, province.id)
+        ? oddsAgainst(strength, lastReport(state, province.id)!.local)
+        : 0,
       war: !!warBetween(state, realm.id, province.ownerId),
     }))
     .sort(
@@ -195,12 +187,30 @@ export function adviceFor(state: GameState): Advice[] {
   const open = targets.filter((entry) => !entry.block);
   const chance = open.find((entry) => entry.odds >= 0.55);
   if (chance) {
-    const owner = state.realms[chance.province.ownerId]!;
+    const from = army?.provinceId ?? realm.capitalId;
+    const march =
+      from &&
+      forecastMarch(
+        state,
+        realm.id,
+        from,
+        chance.province.id,
+        troops,
+        army?.pace ?? 'STEADY',
+      );
+    const info = attackEstimate(
+      state,
+      chance.province.id,
+      strength,
+      march ? march.days : 0,
+    )!;
+    const pct = (n: number) =>
+      n > 0.97 ? 'over 97%' : n < 0.03 ? 'under 3%' : Math.round(n * 100) + '%';
     add({
       id: `attack-${chance.province.id}`,
       tone: 'chance',
       title: `${chance.war ? 'Carry on the war: take' : 'Attack'} ${chance.province.name}`,
-      text: `It borders your land and belongs to ${owner.name}. Your ${best && best.judged.strength >= homeStrength ? best.army.name : 'reserve in the capital'} would win about ${Math.min(97, Math.round(chance.odds * 100))}% of such battles.`,
+      text: `${people(troops.soldiers)} soldiers · ${pct(info.odds)} against the reported garrison (~${people(info.local.soldiers)}). ${formatDate(info.day, true)} · ${info.source}. ${info.relief ? 'Possible combined relief within ' + info.relief.days + ' days (+' + people(info.relief.soldiers) + ') gives ' + pct(info.relief.odds) + '.' : 'No observed help within reach. Other forces may arrive.'}`,
       go: { kind: 'PROVINCE', id: chance.province.id },
       button: 'Plan the attack',
     });

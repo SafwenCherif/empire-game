@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   activeWarsOf,
+  armyVisible,
   armySoldiers,
   CASTLE_TIER_CONTROL_RADIUS_KM,
   canAttack,
@@ -27,9 +28,10 @@ export function positionOf(game: GameState, army: FieldArmy): Position {
     .slice(1)
     .map((to, i) => Math.hypot(to[0] - points[i]![0], to[1] - points[i]![1]));
   const total = lengths.reduce((sum, length) => sum + length, 0) || 1;
-  const days = Math.max(1, mission.arriveDay - mission.startDay);
+  const origin = mission.progressOrigin ?? mission.startDay;
+  const days = Math.max(1, mission.arriveDay - origin);
   // Stop just short of a city that still has to be fought for.
-  const share = Math.min(0.93, (game.day - mission.startDay) / days);
+  const share = Math.min(0.93, (game.day - origin) / days);
   let left = share * total;
   for (let i = 0; i < lengths.length; i += 1) {
     if (left <= lengths[i]!) {
@@ -92,7 +94,9 @@ function buildModel(
       ? selection.id
       : selection?.kind === 'CASTLE'
         ? (game.castles[selection.id]?.provinceId ?? null)
-        : null;
+        : selection?.kind === 'REALM'
+          ? (game.realms[selection.id]?.capitalId ?? null)
+          : null;
   const shownRealm =
     selection?.kind === 'REALM'
       ? selection.id
@@ -125,7 +129,9 @@ function buildModel(
     game.provinces[army.provinceId]!.ownerId === me ||
     (army.mission !== null &&
       game.provinces[army.mission.provinceId]!.ownerId === me);
-  const armies = Object.values(game.armies);
+  const armies = Object.values(game.armies).filter((army) =>
+    armyVisible(game, army),
+  );
   const besieged = new Map(
     Object.values(game.sieges).map((siege) => [siege.armyId, siege.castleId]),
   );
@@ -176,16 +182,22 @@ function buildModel(
           CASTLE_TIER_CONTROL_RADIUS_KM[castle.tier] * 0.4,
         ).coordinates[0]!,
       })),
-    armies: armies.map((army) => ({
-      id: army.id,
-      at: positionOf(game, army),
-      color: game.realms[army.realmId]!.color,
-      own: army.realmId === me,
-      important: important(army),
-      text: shortCount(armySoldiers(army)),
-      campId: army.mission ? null : army.provinceId,
-      castleId: besieged.get(army.id) ?? null,
-    })),
+    armies: armies
+      .sort(
+        (a, b) =>
+          Number(b.id === selection?.id) - Number(a.id === selection?.id),
+      )
+      .map((army) => ({
+        id: army.id,
+        at: positionOf(game, army),
+        color: game.realms[army.realmId]!.color,
+        own: army.realmId === me,
+        important: important(army),
+        selected: selection?.kind === 'ARMY' && selection.id === army.id,
+        text: shortCount(armySoldiers(army)),
+        campId: army.mission ? null : army.provinceId,
+        castleId: besieged.get(army.id) ?? null,
+      })),
     routes: armies
       .filter((army) => army.mission && important(army))
       .map((army) => ({
@@ -241,15 +253,51 @@ export function GameMap() {
     () => buildModel(game, selection, landKey, labels, ports),
     [game, version, selection, landKey, labels, ports],
   );
-  const menuHeight = Math.min(
-    (choice?.picks.length ?? 0) * 58 + 12,
-    window.innerHeight - 130,
-  );
+  const army =
+    selection?.kind === 'ARMY' ? game.armies[selection.id] : undefined;
+  const mission = army && armyVisible(game, army) ? army.mission : null;
+  const camera = useMemo(() => {
+    if (!selection) return null;
+    const target = selection.kind === 'ARMY' ? game.armies[selection.id] : null;
+    const center =
+      selection.kind === 'PROVINCE'
+        ? game.provinces[selection.id]?.center
+        : selection.kind === 'CASTLE'
+          ? game.castles[selection.id]?.position
+          : selection.kind === 'REALM'
+            ? game.provinces[game.realms[selection.id]?.capitalId ?? '']?.center
+            : target && armyVisible(game, target)
+              ? positionOf(game, target)
+              : null;
+    if (!center) return null;
+    return {
+      center: [center[0], center[1]] as [number, number],
+      route: mission?.path.map((id) => game.provinces[id]!.center) ?? [],
+      zoom: focus?.zoom ?? 5,
+    };
+  }, [selection, game, mission, focus]);
+  useEffect(() => {
+    if (!choice) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setChoice(null);
+      }
+    };
+    window.addEventListener('keydown', close, true);
+    return () => window.removeEventListener('keydown', close, true);
+  }, [choice]);
   return (
-    <>
+    <div
+      className="g-map-space"
+      onMouseLeave={() => {
+        setTip(null);
+        setChoice(null);
+      }}
+    >
       <MapCanvas
         model={model}
-        focus={focus}
+        focus={camera}
         onPick={(picks, x, y) => {
           setTip(null);
           const icons = picks.filter((pick) => pick.kind !== 'PROVINCE');
@@ -269,10 +317,10 @@ export function GameMap() {
           role="menu"
           aria-label="What do you mean?"
           style={{
-            left: Math.min(choice.x + 10, window.innerWidth - 270),
-            // Kept on the screen however many armies stand on one spot.
-            top: Math.min(choice.y + 10, window.innerHeight - menuHeight - 10),
-            maxHeight: menuHeight,
+            left: 'clamp(0px, ' + (choice.x + 10) + 'px, 100% - 252px)',
+            top:
+              'clamp(0px, ' + (choice.y + 10) + 'px, 100% - min(100%, 300px))',
+            maxHeight: 'min(100%,300px)',
           }}
         >
           {choice.picks.map((pick) => (
@@ -316,6 +364,6 @@ export function GameMap() {
           ))}
         </div>
       ) : null}
-    </>
+    </div>
   );
 }

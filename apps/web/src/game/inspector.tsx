@@ -31,7 +31,9 @@ import {
   relationOf,
   renameArmy,
   reserveStrength,
-  scoutDefence,
+  lastReport,
+  armyVisible,
+  defaultExpedition,
   sendBack,
   sendHome,
   setLocalTaxes,
@@ -90,14 +92,20 @@ export function Inspector() {
       <ProvinceView province={game.provinces[selection.id]!} />
     ) : selection.kind === 'CASTLE' && game.castles[selection.id] ? (
       <CastleView id={selection.id} />
-    ) : selection.kind === 'ARMY' && game.armies[selection.id] ? (
+    ) : selection.kind === 'ARMY' &&
+      game.armies[selection.id] &&
+      armyVisible(game, game.armies[selection.id]!) ? (
       <ArmyView id={selection.id} />
     ) : selection.kind === 'REALM' && game.realms[selection.id] ? (
       <RealmView id={selection.id} />
     ) : null;
   if (!view) return null;
   return (
-    <aside className="g-inspector" aria-label="Selection">
+    <aside
+      key={selection.kind + selection.id}
+      className="g-inspector"
+      aria-label="Selection"
+    >
       <button
         className="g-close"
         aria-label="Close"
@@ -167,21 +175,17 @@ function ProvinceView({ province }: { province: Province }) {
   const owner = game.realms[province.ownerId]!;
   const castles = province.castleIds.map((id) => game.castles[id]!);
   const access = own ? null : canAttack(game, me, province.id);
-  const scouts = scoutDefence(game, province.id);
+  const report = lastReport(game, province.id);
+  const scouts = report?.local;
   const armies = armiesOf(game, me).filter(
     (army) => army.provinceId === province.id,
   );
   const month = planMonth(game, owner).provinces.find(
     (entry) => entry.province.id === province.id,
   );
-  const reserve = game.realms[me]!.reserve;
-  const best = Math.max(
-    reserveStrength(game, me, reserve),
-    ...armiesOf(game, me)
-      .filter((army) => army.status === 'CAMPED')
-      .map((army) => judgeArmy(game, army).strength),
-  );
-  const odds = oddsAgainst(best, scouts);
+  const odds = scouts
+    ? oddsAgainst(defaultExpedition(game).strength, scouts)
+    : 0;
   const capital = own && owner.capitalId === province.id;
   return (
     <>
@@ -199,13 +203,22 @@ function ProvinceView({ province }: { province: Province }) {
 
       {access ? (
         <section>
-          <Row label="Defenders">about {count(scouts.soldiers)}</Row>
-          <Row label="Cannons">about {scouts.cannons}</Row>
-          {access.ok ? (
+          <p>
+            {report
+              ? formatDate(report.day, true)
+              : 'No border report. Send scouts.'}
+          </p>
+          {scouts ? (
+            <>
+              <Row label="Defenders">about {count(scouts.soldiers)}</Row>
+              <Row label="Cannons">about {scouts.cannons}</Row>
+            </>
+          ) : null}
+          {access.ok && scouts ? (
             <Row
-              label="Your best force would win"
+              label="Against reported garrison"
               tone={odds > 0.6 ? 'good' : odds > 0.35 ? 'dim' : 'bad'}
-              hint="Your strongest idle army, or the whole reserve, against the defenders your scouts report."
+              hint="Default attack force. Open the planner for reinforcement scenarios."
             >
               {chance(odds)}
             </Row>
@@ -1098,8 +1111,11 @@ export function CapitalView() {
       <table className="g-table">
         <tbody>
           <tr>
-            <th scope="row">Soldiers ready</th>
-            <td>{count(me.reserve.soldiers)}</td>
+            <th scope="row">Capital reserve</th>
+            <td>
+              <span className="g-home-count">{count(me.reserve.soldiers)}</span>
+              <span className="g-home-ref">See Military</span>
+            </td>
             <td>{plus(ledger.recruits)}</td>
           </tr>
           <tr>
@@ -1202,7 +1218,9 @@ export function NextTargets({
     .map((entry) => ({
       entry,
       war: !!warBetween(game, me, entry.ownerId),
-      odds: oddsAgainst(strength, scoutDefence(game, entry.id)),
+      odds: lastReport(game, entry.id)
+        ? oddsAgainst(strength, lastReport(game, entry.id)!.local)
+        : -1,
     }))
     .sort((a, b) => Number(b.war) - Number(a.war) || b.odds - a.odds)
     .slice(0, 5);
@@ -1253,7 +1271,7 @@ export function NextTargets({
             </small>
           </span>
           <b className={odds > 0.6 ? 'g-good' : odds < 0.35 ? 'g-bad' : ''}>
-            {chance(odds)}
+            {odds < 0 ? '?' : chance(odds)}
           </b>
         </button>
       ))}

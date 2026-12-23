@@ -40,7 +40,7 @@ import {
   requestAlliance,
   requestSupport,
   satisfactionOf,
-  scoutDefence,
+  lastReport,
   sendEnvoy,
   sendGift,
   sendHome,
@@ -64,7 +64,8 @@ import {
   type Realm,
   type War,
 } from '@empire/domain';
-import { ArmyLine, CapitalView, RealmLink } from './inspector.js';
+import { CouncilDetails } from './council.js';
+import { ArmyLine, RealmLink } from './inspector.js';
 import { missionText } from './map-tip.js';
 import { act, ui, useGame, useStore, type PanelId } from './store.js';
 import {
@@ -82,6 +83,7 @@ import {
 } from './ui.js';
 
 const TITLES: Record<PanelId, string> = {
+  COUNCIL: 'Your council',
   OVERVIEW: 'Your empire',
   ECONOMY: 'Economy and budget',
   MILITARY: 'Military',
@@ -97,6 +99,7 @@ export function Panel() {
   const { panel } = useStore();
   if (!panel) return null;
   const Body = {
+    COUNCIL: CouncilDetails,
     OVERVIEW: Overview,
     ECONOMY: Economy,
     MILITARY: Military,
@@ -108,7 +111,7 @@ export function Panel() {
     HISTORY: History,
   }[panel];
   return (
-    <aside className="g-panel" aria-label={TITLES[panel]}>
+    <aside key={panel} className="g-panel" aria-label={TITLES[panel]}>
       <header>
         <h2>{TITLES[panel]}</h2>
         <button
@@ -217,7 +220,7 @@ function Overview() {
   );
 }
 
-function Pools() {
+function Pools({ total = true }: { total?: boolean }) {
   const { game, me } = useMe();
   const force = militaryOf(game, me.id);
   const pools = [
@@ -252,9 +255,11 @@ function Pools() {
           {count(pool.value)}
         </Row>
       ))}
-      <div className="g-total">
-        <Row label="All soldiers">{count(force.total)}</Row>
-      </div>
+      {total ? (
+        <div className="g-total">
+          <Row label="All soldiers">{count(force.total)}</Row>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -688,7 +693,7 @@ function Military() {
             note={`training ${Math.round(me.training)} of 100`}
           />
         </div>
-        <Pools />
+        <Pools total={false} />
         {home ? (
           <Order
             main
@@ -745,7 +750,16 @@ function Military() {
         </section>
       ) : null}
 
-      {me.capitalId ? <CapitalView /> : null}
+      {me.capitalId ? (
+        <section>
+          <Order
+            onClick={ui.capital}
+            note="Review supplies, recruitment and budget."
+          >
+            Open the capital
+          </Order>
+        </section>
+      ) : null}
 
       <section>
         <h3>City and castle garrisons</h3>
@@ -1000,12 +1014,13 @@ function Territories() {
           .map((entry) => ({
             entry,
             access: canAttack(game, me.id, entry.id),
-            scouts: scoutDefence(game, entry.id),
+            scouts: lastReport(game, entry.id)?.local,
           }))
           .sort(
             (a, b) =>
               Number(b.access.ok) - Number(a.access.ok) ||
-              a.scouts.strength - b.scouts.strength,
+              (a.scouts?.strength ?? Infinity) -
+                (b.scouts?.strength ?? Infinity),
           )
           .map(({ entry, access, scouts }) => (
             <button
@@ -1022,7 +1037,7 @@ function Territories() {
                   {access.ok ? game.realms[entry.ownerId]!.name : access.reason}
                 </small>
               </span>
-              <b>{count(scouts.soldiers)}</b>
+              <b>{scouts ? count(scouts.soldiers) : '?'}</b>
             </button>
           ))}
       </section>
