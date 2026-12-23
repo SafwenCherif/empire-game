@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FIELD_HEIGHT,
   FIELD_WIDTH,
+  concedeBattle,
   createBattle,
   declareVictory,
   forceOutcomes,
@@ -30,7 +31,11 @@ import './battle.css';
 type Command = 'A' | 'B' | 'BOTH' | 'NONE';
 
 interface BattleSceneProps {
-  locked?: boolean;
+  /**
+   * Fought as part of a campaign: you command your own side, nothing can be
+   * decreed, and giving the battle up means losing it.
+   */
+  campaign?: boolean;
   launch: BattleLaunch;
   /** Which side(s) you command at the start (default: the attackers). */
   initialCommand?: Command;
@@ -106,7 +111,7 @@ const average = (
 };
 
 export default function BattleScene({
-  locked,
+  campaign = false,
   launch,
   initialCommand = 'A',
   recordLabel = 'Record the battle',
@@ -134,6 +139,7 @@ export default function BattleScene({
   const [riding, ride] = useState(false);
   const [cinema, setCinema] = useState(false);
   const [inset, setInset] = useState(true);
+  const [leaving, setLeaving] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [, setTick] = useState(0);
@@ -272,6 +278,14 @@ export default function BattleScene({
     }
     if (!mounted && riding) ride(false);
   }, [mounted, royalId, state, riding]);
+  // Through the king's eyes the horizon belongs above the order panel.
+  const bottomRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const current = viewRef.current;
+    if (!current) return;
+    current.stage.footer = mounted ? (bottomRef.current?.offsetHeight ?? 0) : 0;
+  }, [mounted]);
+
   const focus =
     focusId === null
       ? undefined
@@ -606,20 +620,6 @@ export default function BattleScene({
       </header>
 
       <div className="bt-tools">
-        {mounted && (
-          <span
-            style={{
-              position: 'absolute',
-              top: 74,
-              left: '20%',
-              background: '#152126eb',
-              padding: 7,
-            }}
-          >
-            ♛ Flèches : avancer · Q/E : tourner · F : charger · H : halte · V :
-            quitter
-          </span>
-        )}
         <button onClick={() => setPaused(!paused)} title="Space">
           {paused ? 'Resume' : 'Pause'}
         </button>
@@ -637,10 +637,10 @@ export default function BattleScene({
         <button
           aria-pressed={mounted}
           disabled={!royal || !!state.result}
-          title="V · Vue du roi, flèches pour avancer, Q/E pour tourner, F pour charger"
+          title="V: see the battle through the king's eyes"
           onClick={() => ride(!riding)}
         >
-          {mounted ? 'Vue tactique · V' : 'Vue du roi · V'}
+          {mounted ? 'Field view' : 'King’s view'}
         </button>
         <button
           disabled={mounted}
@@ -657,7 +657,7 @@ export default function BattleScene({
           Labels
         </button>
         <select
-          disabled={locked || mounted}
+          disabled={campaign || mounted}
           aria-label="You command"
           value={command}
           onChange={(event) => {
@@ -675,6 +675,12 @@ export default function BattleScene({
         </button>
       </div>
 
+      {mounted ? (
+        <p className="bt-ride">
+          Arrows: ride. Q and E: look round. F: charge the nearest enemy. H:
+          halt. V: back to the field.
+        </p>
+      ) : null}
       {helpOpen ? (
         <dl className="bt-help">
           <dt>Drag</dt>
@@ -691,6 +697,8 @@ export default function BattleScene({
           <dd>Infantry, archers, cavalry, cannons, king</dd>
           <dt>H, F, G</dt>
           <dd>Hold, attack, guard the king</dd>
+          <dt>V</dt>
+          <dd>Ride with the king and see through his eyes</dd>
           <dt>Space, + and -</dt>
           <dd>Pause (you can still give orders), change speed</dd>
         </dl>
@@ -718,7 +726,7 @@ export default function BattleScene({
         <p className="bt-caption">{view.subScene.title}</p>
       ) : null}
 
-      <footer className="bt-bottom">
+      <footer className="bt-bottom" ref={bottomRef}>
         <canvas
           ref={minimapRef}
           className="bt-minimap"
@@ -956,7 +964,7 @@ export default function BattleScene({
           </p>
         )}
         <div className="bt-leave">
-          <details hidden={locked}>
+          <details hidden={campaign}>
             <summary>Overrule fate</summary>
             <button
               disabled={!!result}
@@ -971,9 +979,36 @@ export default function BattleScene({
               Defenders win
             </button>
           </details>
-          <button disabled={locked && !!result} onClick={onDiscard}>
-            Leave battle
-          </button>
+          {campaign ? (
+            leaving && !result ? (
+              <>
+                <span>
+                  Everyone who fell stays fallen, and the day is lost.
+                </span>
+                <button onClick={() => setLeaving(false)}>Keep fighting</button>
+                <button
+                  className="bt-yield"
+                  onClick={() => {
+                    setLeaving(false);
+                    setPaused(false);
+                    concedeBattle(state, initialCommand === 'B' ? 'B' : 'A');
+                  }}
+                >
+                  Give up the field
+                </button>
+              </>
+            ) : (
+              <button
+                disabled={!!result}
+                onClick={() => setLeaving(true)}
+                title="Withdraw from the battle. It counts as a defeat."
+              >
+                Withdraw
+              </button>
+            )
+          ) : (
+            <button onClick={onDiscard}>Leave battle</button>
+          )}
         </div>
       </footer>
 
@@ -1014,7 +1049,7 @@ export default function BattleScene({
               <tr>
                 <th>Empire</th>
                 <th>Fought</th>
-                <th>Dead</th>
+                <th>{campaign ? 'Killed or wounded' : 'Dead'}</th>
                 <th>Fled</th>
                 <th>Guns lost</th>
                 <th>King</th>
@@ -1036,9 +1071,9 @@ export default function BattleScene({
             </tbody>
           </table>
           <div>
-            <button disabled={locked} onClick={onDiscard}>
-              {discardLabel}
-            </button>
+            {campaign ? null : (
+              <button onClick={onDiscard}>{discardLabel}</button>
+            )}
             <button className="bt-go" onClick={() => onRecord(state)}>
               {recordLabel}
             </button>

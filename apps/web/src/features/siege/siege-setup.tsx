@@ -30,7 +30,6 @@ export interface SiegePreset {
 }
 
 interface SiegeSetupProps {
-  player?: string;
   castle: Castle;
   year: number;
   holderId: string | null;
@@ -49,7 +48,6 @@ interface SiegeSetupProps {
 }
 
 export function SiegeSetupPanel({
-  player,
   castle,
   year,
   holderId,
@@ -75,12 +73,8 @@ export function SiegeSetupPanel({
     setEdited(null);
   }, [castle.id, preset]);
 
-  const candidates = empires.filter(
-    (empire) => (!player || empire.id === player) && empire.id !== holderId,
-  );
-  const attacker = candidates.find(
-    (empire) => empire.id === (player ?? attackerId),
-  );
+  const candidates = empires.filter((empire) => empire.id !== holderId);
+  const attacker = candidates.find((empire) => empire.id === attackerId);
   const economy = attacker ? economies[attacker.id] : undefined;
   const castleAt: Position = castle.position;
   const distanceFor = (empireId: string): number => {
@@ -182,8 +176,8 @@ export function SiegeSetupPanel({
       <label htmlFor="siege-attacker">BESIEGING EMPIRE</label>
       <select
         id="siege-attacker"
-        value={player ?? attackerId}
-        disabled={busy || !!player}
+        value={attackerId}
+        disabled={busy}
         onChange={(event) => setAttackerId(event.currentTarget.value)}
       >
         <option value="">Choose an empire</option>
@@ -197,7 +191,6 @@ export function SiegeSetupPanel({
       {attacker && economy && armyPlan && plan ? (
         <>
           <ArmyPlanner
-            calculatedOnly={!!player}
             mode="SIEGE"
             economy={economy}
             distanceKm={attackerDistance}
@@ -205,10 +198,7 @@ export function SiegeSetupPanel({
             assessment={plan.assessment}
             disabled={busy}
             onChange={(next) =>
-              setEdited({
-                empireId: attacker.id,
-                plan: player ? { ...next, overrides: {} } : next,
-              })
+              setEdited({ empireId: attacker.id, plan: next })
             }
           />
         </>
@@ -234,8 +224,7 @@ export function SiegeSetupPanel({
       <button
         className="button-secondary"
         disabled={!attacker || busy}
-        hidden={!!player}
-        onClick={() => !player && attacker && onInstantCapture(attacker.id)}
+        onClick={() => attacker && onInstantCapture(attacker.id)}
         title="Skip the simulation: the castle and its land change hands immediately."
       >
         Capture instantly (no simulation)

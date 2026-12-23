@@ -17,6 +17,7 @@ import {
 import {
   battleSetup,
   orderAttack,
+  orderRelief,
   orderSiege,
   outcomeOf,
   raiseArmy,
@@ -357,6 +358,51 @@ describe('castles', () => {
     expect(report?.captured).toBe('CASTLE');
     expect(castle.ownerId).toBe(me.id);
     expect(concludeSiege(state, castle.id)).toBeNull();
+    expect(checkState(state)).toEqual([]);
+  });
+});
+
+describe('sieges and armies in the field', () => {
+  it('makes besiegers beat the army that guards the castle first', () => {
+    const { state, me, karaman } = testCampaign();
+    calm(state);
+    // A camp in the capital that has left the reserve.
+    const guard = mustRaise(state, 4000, 2);
+    const raid = raiseArmy(state, karaman.id, levy(6000, 4));
+    if (!raid.ok) throw new Error(raid.reason);
+    expect(orderSiege(state, raid.value.id, 'ankara-citadel').ok).toBe(true);
+    advanceUntil(state, 60, (now) => Object.keys(now.battles).length > 0);
+    const battle = Object.values(state.battles)[0]!;
+    expect(battle.field).toEqual({ castleId: 'ankara-citadel', relief: false });
+    const report = settleBattle(state, battle.id, {
+      ...win(state),
+      winner: 'B',
+    })!;
+    expect(report.captured).toBeNull();
+    expect(state.provinces.ankara!.ownerId).toBe(me.id);
+    expect(state.sieges['ankara-citadel']).toBeUndefined();
+    expect(armySoldiers(guard)).toBeGreaterThan(0);
+    expect(checkState(state)).toEqual([]);
+  });
+
+  it('lets an army break a siege without taking the city', () => {
+    const { state, me, karaman } = testCampaign();
+    calm(state);
+    const raid = raiseArmy(state, karaman.id, levy(6000, 4));
+    if (!raid.ok) throw new Error(raid.reason);
+    raid.value.food = 60_000;
+    expect(orderSiege(state, raid.value.id, 'ankara-citadel').ok).toBe(true);
+    advanceUntil(state, 60, (now) => !!now.sieges['ankara-citadel']);
+    state.decisions = [];
+    const army = mustRaise(state, 9000, 6);
+    expect(orderRelief(state, army.id, 'ankara-citadel').ok).toBe(true);
+    advanceUntil(state, 10, (now) => Object.keys(now.battles).length > 0);
+    const battle = Object.values(state.battles)[0]!;
+    expect(battle.defenderId).toBe(karaman.id);
+    settleBattle(state, battle.id, win(state));
+    expect(state.sieges['ankara-citadel']).toBeUndefined();
+    expect(state.castles['ankara-citadel']!.ownerId).toBe(me.id);
+    expect(raid.value.status).not.toBe('SIEGE');
     expect(checkState(state)).toEqual([]);
   });
 });

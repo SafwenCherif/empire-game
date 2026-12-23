@@ -155,7 +155,9 @@ export class LocalDemoService {
       Object.assign(this, candidate, { engine });
       return { ...candidate, state };
     } catch {
-      throw new BadRequestException('Sauvegarde invalide ou incompatible.');
+      throw new BadRequestException(
+        'This saved world is damaged or not compatible.',
+      );
     }
   }
 

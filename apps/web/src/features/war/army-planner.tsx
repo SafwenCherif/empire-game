@@ -188,7 +188,6 @@ function Ledger({
 }
 
 interface ArmyPlannerProps {
-  calculatedOnly?: boolean;
   economy: EmpireEconomy;
   distanceKm: number;
   homeSoil?: boolean;
@@ -201,7 +200,6 @@ interface ArmyPlannerProps {
 }
 
 export function ArmyPlanner({
-  calculatedOnly,
   economy,
   distanceKm,
   homeSoil = false,
@@ -419,11 +417,7 @@ export function ArmyPlanner({
               Use calculated stats
             </button>
           ) : (
-            <em>
-              {calculatedOnly
-                ? 'Statistiques calculées selon les ressources.'
-                : 'Calculated. Drag a stat to set it yourself.'}
-            </em>
+            <em>Calculated. Drag a stat to set it yourself.</em>
           )}
         </div>
         {ARMY_STAT_KEYS.map((key) => {
@@ -444,7 +438,6 @@ export function ArmyPlanner({
                   type="range"
                   min={1}
                   max={100}
-                  disabled={calculatedOnly}
                   value={a.stats[key]}
                   aria-label={`${STAT_INFO[key].label} (set by hand)`}
                   onChange={(event) =>

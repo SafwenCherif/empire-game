@@ -77,6 +77,19 @@ export function adviceFor(state: GameState): Advice[] {
       button: 'Defend it',
     });
   }
+  for (const siege of Object.values(state.sieges)) {
+    const castle = state.castles[siege.castleId]!;
+    const besieger = state.armies[siege.armyId];
+    if (castle.ownerId !== realm.id || !besieger) continue;
+    add({
+      id: `besieged-${castle.id}`,
+      tone: 'urgent',
+      title: `${castle.name} is under siege`,
+      text: `${state.realms[besieger.realmId]!.name} surrounds it with about ${people(armySoldiers(besieger))} soldiers. ${people(castle.garrison.soldiers)} defenders hold the walls. An army can break the siege in the field.`,
+      go: { kind: 'CASTLE', id: castle.id },
+      button: 'Relieve it',
+    });
+  }
   if (!realm.capitalId) {
     const castle = [...castlesOf(state, realm.id)].sort(
       (a, b) => b.garrison.soldiers - a.garrison.soldiers,
@@ -144,7 +157,12 @@ export function adviceFor(state: GameState): Advice[] {
     best ? armySoldiers(best.army) : 0,
     realm.reserve.soldiers * 0.85,
   );
+  // Places an army is already on its way to need no advice.
+  const underway = new Set(
+    armies.flatMap((army) => (army.mission ? [army.mission.provinceId] : [])),
+  );
   const targets = reachableProvinces(state, realm.id)
+    .filter((province) => !underway.has(province.id))
     .map((province) => ({
       province,
       block: politicalBlock(state, realm.id, province.ownerId),
@@ -167,7 +185,7 @@ export function adviceFor(state: GameState): Advice[] {
       id: `attack-${chance.province.id}`,
       tone: 'chance',
       title: `${chance.war ? 'Carry on the war: take' : 'Attack'} ${chance.province.name}`,
-      text: `It borders your land and belongs to ${owner.name}. Your ${best && best.judged.strength >= homeStrength ? best.army.name : 'reserve in the capital'} would win about ${Math.round(chance.odds * 100)}% of such battles.`,
+      text: `It borders your land and belongs to ${owner.name}. Your ${best && best.judged.strength >= homeStrength ? best.army.name : 'reserve in the capital'} would win about ${Math.min(97, Math.round(chance.odds * 100))}% of such battles.`,
       go: { kind: 'PROVINCE', id: chance.province.id },
       button: 'Plan the attack',
     });

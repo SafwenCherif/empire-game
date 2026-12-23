@@ -581,3 +581,29 @@
     padding: 18px;
   }
 }
+
+.bt-ride {
+  position: absolute;
+  top: 118px;
+  left: 50%;
+  margin: 0;
+  padding: 8px 14px;
+  transform: translateX(-50%);
+  background: rgba(16, 24, 26, 0.86);
+  color: #f3ecd8;
+  font-size: 13px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.bt-leave > span {
+  max-width: 190px;
+  color: #f0d9c4;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.bt-leave .bt-yield {
+  border-color: #c8694f;
+  color: #ffd9cb;
+}

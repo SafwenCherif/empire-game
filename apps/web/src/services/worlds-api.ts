@@ -282,3 +282,35 @@ export async function resetWorld(worldId: string): Promise<void> {
     throw new Error(`The world could not be reset (${response.status}).`);
   }
 }
+
+/** Replaces the local demo world with a saved one. */
+export async function restoreWorld(
+  worldId: string,
+  saved: string,
+): Promise<WorldSnapshot> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `${API_BASE_URL}/worlds/${encodeURIComponent(worldId)}/restore`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: saved,
+      },
+    );
+  } catch {
+    throw new Error(
+      `Could not reach the API at ${API_BASE_URL}. Check that the API is running.`,
+    );
+  }
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok || !isWorldSnapshot(body)) {
+    throw new Error(
+      responseMessage(body) ?? 'The saved world was rejected by the API.',
+    );
+  }
+  return body;
+}

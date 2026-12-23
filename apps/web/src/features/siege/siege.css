@@ -473,3 +473,7 @@
     transition: none;
   }
 }
+
+.sg-notice {
+  color: #f2cf8d;
+}

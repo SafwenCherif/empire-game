@@ -379,6 +379,44 @@ const notReady = (army: FieldArmy): string | null =>
         ? 'This army is besieging a castle. Lift the siege first.'
         : 'This army is about to give battle.';
 
+/** Marches to a besieged castle to drive the besiegers off. */
+export function orderRelief(
+  state: GameState,
+  armyId: string,
+  castleId: string,
+): Outcome<Mission> {
+  const army = state.armies[armyId];
+  const castle = state.castles[castleId];
+  const siege = state.sieges[castleId];
+  if (!army || !castle) return refuse('That army no longer exists.');
+  const busy = notReady(army);
+  if (busy) return refuse(busy);
+  const besieger = siege ? state.armies[siege.armyId] : undefined;
+  if (!besieger) return refuse('The siege is already over.');
+  if (
+    castle.ownerId !== army.realmId &&
+    !areAlliedRealms(state, castle.ownerId, army.realmId)
+  ) {
+    return refuse('Only your own and allied castles can be relieved.');
+  }
+  const war = warBetween(state, army.realmId, besieger.realmId);
+  if (!war) {
+    return refuse(
+      `You are not at war with ${state.realms[besieger.realmId]!.name}.`,
+    );
+  }
+  const route = findRoute(
+    state,
+    army.realmId,
+    army.provinceId,
+    castle.provinceId,
+    { lastStepOpen: true },
+  );
+  if (!route) return refuse('No open road leads to the castle.');
+  army.warId = war.id;
+  return done(begin(state, army, 'RELIEVE', route, { castleId }));
+}
+
 export interface MarchForecast {
   km: number;
   days: number;
@@ -482,6 +520,7 @@ export function orderSiege(
     [army.realmId, castle.ownerId],
     castle.provinceId,
   );
+  announceThreat(state, army, castle.provinceId, castle.ownerId);
   return done(mission);
 }
 
@@ -1019,6 +1058,20 @@ function arrive(state: GameState, army: FieldArmy): void {
     return;
   }
 
+  if (mission.kind === 'RELIEVE') {
+    const siege = state.sieges[mission.castleId!];
+    const besieger = siege ? state.armies[siege.armyId] : undefined;
+    const war = besieger && warBetween(state, realm.id, besieger.realmId);
+    camp();
+    if (!besieger || !war) return;
+    army.warId = war.id;
+    startBattle(state, army, target.id, war, besieger.realmId, false, {
+      castleId: mission.castleId!,
+      relief: true,
+    });
+    return;
+  }
+
   // An attack or a siege: the war may have changed while the army marched.
   const enemyId =
     mission.kind === 'SIEGE'
@@ -1064,19 +1117,68 @@ function arrive(state: GameState, army: FieldArmy): void {
   if (mission.kind === 'SIEGE') {
     const castle = state.castles[mission.castleId!]!;
     settle();
-    openSiege(state, army, castle, war);
+    // Nobody walks past an army: whoever camps here has to be beaten first.
+    const guards = fieldPools(state, target.id, army.realmId);
+    if (guards.length > 0) {
+      startBattle(state, army, target.id, war, castle.ownerId, mission.naval, {
+        castleId: castle.id,
+        relief: false,
+      });
+    } else openSiege(state, army, castle, war);
     return;
   }
+  settle();
+  startBattle(state, army, target.id, war, target.ownerId, mission.naval);
+}
+
+/** Armies at war with a realm that camp or besiege in a province. */
+function fieldPools(
+  state: GameState,
+  provinceId: string,
+  againstId: string,
+): DefenderPool[] {
+  return Object.values(state.armies)
+    .filter(
+      (army) =>
+        army.provinceId === provinceId &&
+        (army.status === 'CAMPED' || army.status === 'SIEGE') &&
+        !!warBetween(state, army.realmId, againstId),
+    )
+    .flatMap((army) => poolsOf(state, army));
+}
+
+const poolsOf = (state: GameState, army: FieldArmy): DefenderPool[] => {
+  const { stats } = judgeArmy(state, army);
+  return army.contingents.map((part) => ({
+    kind: 'ARMY',
+    realmId: part.realmId,
+    troops: part,
+    stats,
+    army,
+  }));
+};
+
+/** Two armies face each other: the player decides how, or the staffs do. */
+function startBattle(
+  state: GameState,
+  army: FieldArmy,
+  provinceId: string,
+  war: War,
+  defenderId: string,
+  naval: boolean,
+  field?: PendingBattle['field'],
+): void {
   const battle: PendingBattle = {
     id: newId(state, 'b'),
     day: state.day,
-    provinceId: target.id,
+    provinceId,
     armyId: army.id,
     warId: war.id,
-    attackerId: realm.id,
-    defenderId: target.ownerId,
-    naval: mission.naval,
+    attackerId: army.realmId,
+    defenderId,
+    naval,
     seed: `${state.seed}|${state.nextId}|${state.day}`,
+    ...(field ? { field } : {}),
   };
   state.battles[battle.id] = battle;
   army.status = 'BATTLE';
@@ -1094,8 +1196,9 @@ function announceThreat(
   state: GameState,
   army: FieldArmy,
   provinceId: string,
+  victimId: string = state.provinces[provinceId]!.ownerId,
 ): void {
-  if (state.provinces[provinceId]!.ownerId !== state.playerId) return;
+  if (victimId !== state.playerId) return;
   ask(state, { kind: 'THREAT', armyId: army.id, provinceId });
 }
 
@@ -1127,9 +1230,25 @@ export function sidesOf(
       stats: landed,
       army,
     })),
-    defenders: defendersOf(state, state.provinces[battle.provinceId]!),
+    defenders: opponentsIn(state, battle),
   };
 }
+
+function opponentsIn(state: GameState, battle: PendingBattle): DefenderPool[] {
+  if (!battle.field) {
+    return defendersOf(state, state.provinces[battle.provinceId]!);
+  }
+  if (!battle.field.relief) {
+    return fieldPools(state, battle.provinceId, battle.attackerId);
+  }
+  const siege = state.sieges[battle.field.castleId];
+  const besieger = siege ? state.armies[siege.armyId] : undefined;
+  return besieger ? poolsOf(state, besieger) : [];
+}
+
+/** In the open nobody has walls to stand behind. */
+export const coverIn = (state: GameState, battle: PendingBattle): number =>
+  battle.field ? 1 : wallsOf(state, state.provinces[battle.provinceId]!);
 
 const blendStats = (pools: readonly DefenderPool[]): ArmyStats => {
   const men = pools.reduce((sum, pool) => sum + pool.troops.soldiers, 0) || 1;
@@ -1173,9 +1292,7 @@ export function battleSetup(
         condition: stats.morale,
         stats,
         exact: true,
-        cover: attacking
-          ? 1
-          : wallsOf(state, state.provinces[battle.provinceId]!),
+        cover: attacking ? 1 : coverIn(state, battle),
         king: attacking
           ? realmId === battle.attackerId && sides.army.king
           : own.some((pool) => pool.kind === 'RESERVE' || pool.army?.king),
@@ -1253,9 +1370,7 @@ export function quickBattle(
   const sides = sidesOf(state, battle)!;
   const strength = {
     A: strengthOfPools(sides.attackers),
-    B:
-      strengthOfPools(sides.defenders) *
-      wallsOf(state, state.provinces[battle.provinceId]!),
+    B: strengthOfPools(sides.defenders) * coverIn(state, battle),
   };
   const winner: SideId =
     roll(state) < winChance(strength.A, strength.B) ? 'A' : 'B';
@@ -1406,9 +1521,10 @@ export function settleBattle(
     (sum, pool) => sum + pool.troops.cannons,
     0,
   );
-  province.store.powder = Math.max(
+  const magazine = sides.defenders[0]?.army ?? province.store;
+  magazine.powder = Math.max(
     0,
-    province.store.powder - defendingGuns * WORLD_RULES.powderPerBattle,
+    magazine.powder - defendingGuns * WORLD_RULES.powderPerBattle,
   );
 
   const won = outcome.winner === 'A';
@@ -1463,7 +1579,9 @@ export function settleBattle(
     id: newId(state, 'p'),
     day: state.day,
     kind: 'BATTLE',
-    title: `Battle of ${province.name}`,
+    title: battle.field
+      ? `Battle before ${state.castles[battle.field.castleId]!.name}`
+      : `Battle of ${province.name}`,
     provinceId: province.id,
     castleId: null,
     attackerId: attacker.id,
@@ -1477,7 +1595,9 @@ export function settleBattle(
     warId: war.id,
   };
 
-  if (won) {
+  if (battle.field) {
+    settleField(state, battle, army, war, report);
+  } else if (won) {
     stage(
       state,
       war,
@@ -1533,6 +1653,75 @@ export function settleBattle(
   fileReport(state, report);
   checkFallen(state, defender.id, attacker.id, war, report);
   return report;
+}
+
+/** What a battle in the open means for the siege it was fought over. */
+function settleField(
+  state: GameState,
+  battle: PendingBattle,
+  army: FieldArmy,
+  war: War,
+  report: BattleReport,
+): void {
+  const { castleId, relief } = battle.field!;
+  const castle = state.castles[castleId]!;
+  const attacker = state.realms[battle.attackerId]!;
+  const defender = state.realms[battle.defenderId]!;
+  const won = report.winnerId === attacker.id;
+  const kind = won
+    ? 'BATTLE_WON'
+    : report.winnerId
+      ? 'BATTLE_LOST'
+      : 'BATTLE_DRAWN';
+  const text = !report.winnerId
+    ? `The battle before ${castle.name} ends without a victor.`
+    : `${won ? attacker.name : defender.name} wins the battle before ${castle.name}.`;
+  stage(state, war, kind, report.winnerId ?? attacker.id, castle.name, text);
+  record(
+    state,
+    report.winnerId === state.playerId ? 'good' : 'bad',
+    text,
+    [attacker.id, defender.id],
+    castle.provinceId,
+  );
+  if (relief) {
+    if (won) {
+      liftSiege(state, castleId, `The siege of ${castle.name} is broken.`);
+      report.consequences.push(`${castle.name} is relieved.`);
+    } else {
+      report.consequences.push(`The siege of ${castle.name} goes on.`);
+    }
+    return;
+  }
+  if (!won) {
+    report.consequences.push(
+      `${attacker.name} is thrown back and cannot besiege ${castle.name}.`,
+    );
+    return;
+  }
+  for (const other of Object.values(state.armies)) {
+    if (other.id === army.id || other.provinceId !== battle.provinceId)
+      continue;
+    if (!warBetween(state, other.realmId, attacker.id)) continue;
+    if (other.status === 'CAMPED') {
+      pushBack(state, other, state.provinces[battle.provinceId]!);
+    }
+  }
+  report.consequences.push(
+    `${defender.name} withdraws and ${attacker.name} surrounds ${castle.name}.`,
+  );
+  if (armySoldiers(army) >= 40) openSiege(state, army, castle, war);
+}
+
+/** A beaten army falls back to the next friendly city. */
+function pushBack(state: GameState, army: FieldArmy, from: Province): void {
+  const goal =
+    refuge(state, army.realmId, from) ??
+    state.realms[army.realmId]?.capitalId ??
+    null;
+  if (!goal || goal === from.id) return;
+  army.provinceId = goal;
+  army.fatigue = clamp(army.fatigue + 8, 0, 90);
 }
 
 export function fileReport(state: GameState, report: BattleReport): void {
@@ -1898,6 +2087,7 @@ export function yieldCity(state: GameState, battleId: string): Outcome {
     }));
   const sides = sidesOf(state, battle);
   if (!sides) return refuse('That battle is already decided.');
+  // In the open, giving way costs the field but no city.
   settleBattle(state, battleId, {
     winner: 'A',
     losses: [

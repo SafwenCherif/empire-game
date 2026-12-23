@@ -1,3 +1,4 @@
+import { winChance } from '../army.js';
 import {
   changeRelation,
   makePeace,
@@ -49,6 +50,7 @@ import {
   forecastMarch,
   orderAttack,
   orderMove,
+  orderRelief,
   orderSiege,
   raiseArmy,
   sendGarrison,
@@ -254,7 +256,7 @@ function defend(state: GameState, realm: Realm, threat: FieldArmy): void {
     const days = travelDays(route, troops.soldiers, troops.cannons, 'FORCED');
     if (state.day + days > threat.mission!.arriveDay) continue;
     const together = reserveStrength(state, realm.id, troops) * 0.94 + there;
-    if (together < danger * (share === 0.75 ? 0.92 : 1.12)) continue;
+    if (together < danger * (share === 0.75 ? 0.85 : 1.1)) continue;
     const raised = raiseArmy(state, realm.id, {
       ...troops,
       ...suggestSupplies(realm, troops.soldiers, troops.cannons, 2),
@@ -317,7 +319,7 @@ export function leadArmies(state: GameState): void {
 }
 
 interface Goal {
-  kind: 'CITY' | 'CASTLE';
+  kind: 'CITY' | 'CASTLE' | 'RELIEF';
   id: string;
   score: number;
 }
@@ -334,6 +336,16 @@ function bestGoal(
   const offer = (goal: Goal): void => {
     if (!best || goal.score > best.score) best = goal;
   };
+  for (const siege of Object.values(state.sieges)) {
+    const besieger = state.armies[siege.armyId];
+    if (state.castles[siege.castleId]!.ownerId !== realm.id || !besieger)
+      continue;
+    if (!warBetween(state, realm.id, besieger.realmId)) continue;
+    const odds = winChance(strength, judgeArmy(state, besieger).strength);
+    if (odds >= 0.62) {
+      offer({ kind: 'RELIEF', id: siege.castleId, score: odds + 1 });
+    }
+  }
   for (const war of wars) {
     const enemyId = enemyOf(war, realm.id);
     // The attacker presses on; the defender mostly wants his own land back.
@@ -381,6 +393,14 @@ function bestGoal(
   return best;
 }
 
+const carryOut = (state: GameState, army: FieldArmy, goal: Goal): boolean =>
+  (goal.kind === 'CITY'
+    ? orderAttack(state, army.id, goal.id)
+    : goal.kind === 'CASTLE'
+      ? orderSiege(state, army.id, goal.id)
+      : orderRelief(state, army.id, goal.id)
+  ).ok;
+
 function command(
   state: GameState,
   realm: Realm,
@@ -416,11 +436,7 @@ function command(
       );
   if (goal) {
     army.pace = 'STEADY';
-    const order =
-      goal.kind === 'CITY'
-        ? orderAttack(state, army.id, goal.id)
-        : orderSiege(state, army.id, goal.id);
-    if (order.ok) return;
+    if (carryOut(state, army, goal)) return;
   }
   // Guard a threatened city, otherwise go home for fresh men.
   const threatened = Object.values(state.armies).some(
@@ -458,6 +474,7 @@ function campaign(state: GameState, realm: Realm, wars: readonly War[]): void {
   const own = state.provinces[provinceId]!.ownerId === realm.id;
   if (
     !own &&
+    goal.kind !== 'RELIEF' &&
     !forecastMarch(
       state,
       realm.id,
@@ -474,9 +491,5 @@ function campaign(state: GameState, realm: Realm, wars: readonly War[]): void {
     king: roll(state) < 0.4,
   });
   if (!raised.ok) return;
-  const order =
-    goal.kind === 'CITY'
-      ? orderAttack(state, raised.value.id, goal.id)
-      : orderSiege(state, raised.value.id, goal.id);
-  if (!order.ok) sendHome(state, raised.value);
+  if (!carryOut(state, raised.value, goal)) sendHome(state, raised.value);
 }

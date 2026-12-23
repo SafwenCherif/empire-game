@@ -423,7 +423,8 @@ export class BattleView {
   /** Works out where each man stands within his block. */
   private arrange(block: Block): void {
     const { unit, figures } = block;
-    const key = `${figures.length}|${unit.formation}`;
+    const ridden = unit.id === this.rider;
+    const key = `${figures.length}|${unit.formation}|${ridden}`;
     if (key === block.slotKey) return;
     block.slotKey = key;
     const n = figures.length;
@@ -450,9 +451,20 @@ export class BattleView {
       }
       block.depth = 5;
     } else if (unit.type === 'KING') {
-      // Six of the guard ride point; the rest ring the king.
+      // Six of the guard ride point; the rest ring the king. Seen through
+      // his own eyes, they form two files beside and behind him instead, so
+      // that nobody stands between the king and the battle.
       for (let i = 0; i < n; i += 1) {
-        if (i < 6)
+        if (ridden) {
+          const file = i % 2 === 0 ? -1 : 1;
+          const rank = Math.floor(i / 2);
+          slots.push({
+            x: file * (3.6 + (rank % 2) * 1.9),
+            z: 0.6 - Math.floor(rank / 2) * 2.4,
+            face: 0,
+            front: rank === 0 ? 0 : 1,
+          });
+        } else if (i < 6)
           slots.push({ x: (i - 2.5) * 1.7, z: 6.4, face: 0, front: 0 });
         else {
           const angle = ((i - 6) / Math.max(1, n - 6)) * Math.PI * 2;
@@ -771,6 +783,14 @@ export class BattleView {
             : cavalry && unit.charge > 0
               ? 0.5
               : 0.06;
+      // While they change places, or when he looks round, guards right in
+      // front of the king's eyes are left out of the picture.
+      if (unit.id === this.rider) {
+        const ax = figure.x - block.x;
+        const az = figure.z - block.z;
+        const side = Math.abs(wrap(Math.atan2(ax, az) - this.heading));
+        if (side < 0.85 && Math.hypot(ax, az) < 14) return;
+      }
       crowd.add(
         figure.x,
         ground(figure.x, figure.z),
@@ -855,6 +875,8 @@ export class BattleView {
       );
     }
     const lead = figures[0]!;
+    // The king's own standard would hang right across his view.
+    if (unit.id === this.rider) return;
     this.crowds
       .get('banner')!
       .add(
@@ -1094,7 +1116,7 @@ export class BattleView {
     if (rider && rider.unit.state === 'ACTIVE') {
       const x = rider.x,
         z = rider.z;
-      const from = new THREE.Vector3(x, ground(x, z) + 2.72, z);
+      const from = new THREE.Vector3(x, ground(x, z) + 3.05, z);
       const at = from
         .clone()
         .add(

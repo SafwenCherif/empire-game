@@ -36,8 +36,25 @@ import type { ReinforcementCall, SiegeLaunch } from './siege-types.js';
 import { SiegeView, type SiegeCamera } from './siege-view.js';
 import './siege.css';
 
+/** A siege that belongs to a campaign: the world decides, the scene shows. */
+export interface SiegeLink {
+  state: SiegeState;
+  /** Plays a week in the world; null when the siege no longer exists. */
+  play: (
+    attacker: AttackerAction,
+    defender: DefenderAction,
+  ) => SiegeRoundReport | null;
+  /** The two armies as they really are, if it comes to open battle. */
+  fieldBattle: () => BattleLaunch;
+  settleBattle: (battle: BattleState) => void;
+  /** Opens the campaign's own dialog for sending men and supplies. */
+  onReinforce: () => void;
+  /** Something on the map that waits for an answer, if anything does. */
+  notice: string | null;
+}
+
 interface SiegeSceneProps {
-  locked?: boolean;
+  campaign?: SiegeLink;
   launch: SiegeLaunch;
   onFinish: (state: SiegeState, calls: ReinforcementCall[]) => void;
   onAbandon: () => void;
@@ -222,7 +239,7 @@ function Meter({
 }
 
 export default function SiegeScene({
-  locked,
+  campaign,
   launch,
   onFinish,
   onAbandon,
@@ -230,7 +247,9 @@ export default function SiegeScene({
   const quick = useMemo(reducedMotion, []);
 
   const stateRef = useRef<SiegeState | null>(null);
-  if (!stateRef.current) stateRef.current = createSiege(launch.setup);
+  if (!stateRef.current) {
+    stateRef.current = campaign?.state ?? createSiege(launch.setup);
+  }
   const state = stateRef.current;
 
   const [view, setView] = useState<View>(() => snapshot(state));
@@ -328,6 +347,14 @@ export default function SiegeScene({
   };
 
   const finishFieldBattle = (battle: BattleState): void => {
+    if (campaign) {
+      campaign.settleBattle(battle);
+      setFieldBattle(null);
+      setView(snapshot(state));
+      if (!state.outcome) setAiDefender(chooseDefenderAction(state));
+      setLogTick((value) => value + 1);
+      return;
+    }
     const result = battle.result;
     const outcomes = forceOutcomes(battle);
     const sum = (side: 'A' | 'B', key: 'deadMen' | 'lostCannons'): number =>
@@ -357,7 +384,13 @@ export default function SiegeScene({
   ): void => {
     if (busy || state.outcome) return;
     const before = Math.max(1, state.attackerMen);
-    const result = playRound(state, attackerAction, defenderAction);
+    const result = campaign
+      ? campaign.play(attackerAction, defenderAction)
+      : playRound(state, attackerAction, defenderAction);
+    if (!result) {
+      onAbandon();
+      return;
+    }
     setReport(result);
     setBusy(true);
     setReinforceOpen(false);
@@ -376,7 +409,7 @@ export default function SiegeScene({
       setBusy(false);
       setDefChoice('FIGHT');
       if (result.fieldBattle) {
-        setFieldBattle(buildFieldBattle());
+        setFieldBattle(campaign ? campaign.fieldBattle() : buildFieldBattle());
       } else if (!state.outcome) {
         setAiDefender(chooseDefenderAction(state));
       }
@@ -817,13 +850,17 @@ export default function SiegeScene({
             </tbody>
           </table>
           <div>
-            <button onClick={onAbandon}>Leave without recording</button>
+            {campaign ? null : (
+              <button onClick={onAbandon}>Leave without recording</button>
+            )}
             <button className="sg-main" onClick={() => onFinish(state, calls)}>
-              {view.outcome === 'HELD'
-                ? 'Record the failed siege'
-                : view.outcome === 'PEACE'
-                  ? 'Record the peace'
-                  : 'Record the conquest'}
+              {campaign
+                ? 'See the consequences'
+                : view.outcome === 'HELD'
+                  ? 'Record the failed siege'
+                  : view.outcome === 'PEACE'
+                    ? 'Record the peace'
+                    : 'Record the conquest'}
             </button>
           </div>
         </section>
@@ -955,8 +992,13 @@ export default function SiegeScene({
             {order(
               'call',
               { label: 'Call reinforcements', hint: 'Bring a new army here' },
-              () => setReinforceOpen(!reinforceOpen),
-              { disabled: launch.reinforcementOptions.length === 0 },
+              () =>
+                campaign
+                  ? campaign.onReinforce()
+                  : setReinforceOpen(!reinforceOpen),
+              {
+                disabled: !campaign && launch.reinforcementOptions.length === 0,
+              },
             )}
             {order(
               'withdraw',
@@ -983,7 +1025,7 @@ export default function SiegeScene({
           <label>
             You command{' '}
             <select
-              disabled={locked}
+              disabled={!!campaign}
               value={command}
               onChange={(event) =>
                 setCommand(event.currentTarget.value as Command)
@@ -1021,7 +1063,7 @@ export default function SiegeScene({
               ))}
             </ul>
           </details>
-          <details hidden={locked} className="sg-fate">
+          <details hidden={!!campaign} className="sg-fate">
             <summary>Overrule fate</summary>
             <div>
               <button
@@ -1044,13 +1086,18 @@ export default function SiegeScene({
               </button>
             </div>
           </details>
-          <button onClick={onAbandon}>Abandon the siege</button>
+          {campaign?.notice ? (
+            <span className="sg-notice">{campaign.notice}</span>
+          ) : null}
+          <button onClick={onAbandon}>
+            {campaign ? 'Back to the map' : 'Abandon the siege'}
+          </button>
         </div>
       </footer>
 
       {fieldBattle ? (
         <BattleScene
-          locked={locked}
+          campaign={!!campaign}
           launch={fieldBattle}
           initialCommand={
             command === 'B' ? 'B' : command === 'NONE' ? 'NONE' : command

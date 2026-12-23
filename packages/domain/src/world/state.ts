@@ -230,6 +230,8 @@ export type MissionKind =
   | 'ATTACK'
   /** March to a castle and lay siege. */
   | 'SIEGE'
+  /** March to a besieged castle and attack the besiegers. */
+  | 'RELIEVE'
   /** Go home and join the reserve in the capital. */
   | 'RETURN'
   /** Join the garrison of a city or castle. */
@@ -329,6 +331,11 @@ export interface PendingBattle {
   defenderId: string;
   naval: boolean;
   seed: string;
+  /**
+   * A battle in the open between armies, not for the city: a siege is being
+   * relieved, or an army stands in the way of one.
+   */
+  field?: { castleId: string; relief: boolean };
 }
 
 export interface ActiveSiege {
@@ -342,6 +349,8 @@ export interface ActiveSiege {
   /** What the besiegers do each week when nobody commands them in person. */
   standingOrder: 'STAFF' | 'BOMBARD' | 'BLOCKADE' | 'STORM' | 'HOLD';
   lastNotes: string[];
+  /** The player commands it in person: the clock leaves it alone. */
+  commanded?: boolean;
 }
 
 export type LogTone = 'good' | 'bad' | 'info' | 'war';

@@ -8,6 +8,7 @@ import { haversineKm } from '../geo.js';
 import { buildGeography, type District } from './geography.js';
 import { GREAT_CITIES, POWERS, REALM_COLORS, REALM_TITLES } from './powers.js';
 import { DIFFICULTIES, WORLD_RULES, type Difficulty } from './rules.js';
+import { planMonth } from './treasury.js';
 import {
   chanceOf,
   clamp,
@@ -255,13 +256,17 @@ export function endowRealm(state: GameState, realm: Realm, bonus = 1): void {
   const income =
     provinces.reduce((sum, entry) => sum + plainIncome(entry), 0) +
     WORLD_RULES.crownIncome;
-  // Large realms keep relatively fewer men under arms, or they would go broke.
-  const soldiers =
-    10_500 * Math.pow(population / 250_000, 0.72) * bonus * warlike(realm);
-  const cannons = 22 * Math.pow(provinces.length, 0.75) * bonus;
-  const garrisons = soldiers * clamp(0.22 + 0.1 * provinces.length, 0.3, 0.66);
+  // Every region has its own defenders. The mobile reserve grows more slowly
+  // than the realm, or large empires could not pay for it.
+  const garrisons = population * 0.019 * warlike(realm);
+  const reserve =
+    6_400 * Math.pow(population / 250_000, 0.72) * warlike(realm) * bonus;
+  const cannons =
+    22 *
+    Math.pow(provinces.length, 0.75) *
+    (bonus > 1 ? 1 + (bonus - 1) * 0.6 : bonus);
   const guns = cannons * 0.35;
-  const months = 7 * bonus;
+  const months = 7 * Math.min(bonus, 2.4);
 
   for (const province of provinces) {
     const share = plainIncome(province) / Math.max(1, income);
@@ -298,7 +303,7 @@ export function endowRealm(state: GameState, realm: Realm, bonus = 1): void {
       give(castle, ((1 - cityShare) * castle.defense) / Math.max(1, strength));
     }
   }
-  realm.reserve.soldiers = Math.round(soldiers - garrisons);
+  realm.reserve.soldiers = Math.round(reserve);
   realm.reserve.cannons = Math.round(cannons - guns);
   realm.store.gold = Math.round(income * months);
   realm.store.food = Math.round(
@@ -414,7 +419,7 @@ export function createCampaign(
   const player = state.realms[state.playerId]!;
   for (const realm of Object.values(state.realms)) {
     // A founder brings followers: one city alone could not hold its own.
-    const founder = realm === player && !game.takeOver ? 2.6 : 1;
+    const founder = realm === player && !game.takeOver ? 3.1 : 1;
     endowRealm(
       state,
       realm,
@@ -422,6 +427,10 @@ export function createCampaign(
     );
   }
   if (!game.takeOver) player.training = 68;
+  // The first forecast doubles as the books of the month before the game.
+  for (const realm of Object.values(state.realms)) {
+    realm.ledger = planMonth(state, realm).ledger;
+  }
   record(
     state,
     'good',

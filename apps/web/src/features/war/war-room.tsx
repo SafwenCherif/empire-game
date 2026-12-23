@@ -72,9 +72,6 @@ export type WarStart =
   | { mode: 'MARCH'; plan: MarchPlan };
 
 interface WarRoomProps {
-  ally?: string;
-  friendship?: number;
-  player?: string;
   /** Empires that exist in the viewed year. */
   empires: readonly Empire[];
   economies: Readonly<Record<string, EmpireEconomyState>>;
@@ -95,9 +92,6 @@ interface WarRoomProps {
 }
 
 export function WarRoom({
-  ally,
-  friendship = 0,
-  player,
   empires,
   economies,
   alliances,
@@ -119,7 +113,7 @@ export function WarRoom({
   const [naval, setNaval] = useState(coastal);
   const [parade, setParade] = useState(true);
   const [joined, setJoined] = useState<Record<SideId, string[]>>({
-    A: ally && initialAttackerId === player && friendship >= 60 ? [ally] : [],
+    A: [],
     B: [],
   });
   const [plans, setPlans] = useState<Record<string, ArmyPlan>>({});
@@ -137,60 +131,15 @@ export function WarRoom({
   };
 
   // Until the player touches an army, suggest the best one its realm can bear.
-  const planOf = (empireId: string): ArmyPlan => {
-    const plan =
-      plans[empireId] ??
-      suggestedPlan(
-        economies[empireId]!,
-        distanceTo(empireId, expectedPlace),
-        'BALANCED',
-        { homeSoil: empireId === leads.B, king: true },
-      );
-
-    if (!player || player === empireId) return plan;
-    if (empireId === ally) {
-      const supply = economies[empireId]!;
-      const soldiers = Math.max(
-        0,
-        Math.floor(
-          (Math.min(
-            supply.manpower * 0.35,
-            supply.food / 3,
-            supply.treasury / 12,
-          ) *
-            friendship) /
-            100,
-        ),
-      );
-      return {
-        ...plan,
-        king: false,
-        soldiers,
-        cannons: Math.min(
-          Math.floor((supply.cannons * friendship) / 400),
-          soldiers,
-        ),
-      };
-    }
-    // Only the expeditionary corps goes abroad. Keep garrisons at home.
-    const defending = empireId === leads.B;
-    const soldiers = Math.min(
-      plan.soldiers,
-      Math.max(
-        1,
-        Math.floor(economies[empireId]!.manpower * (defending ? 0.65 : 0.25)),
-      ),
-      Math.max(
-        1,
-        Math.ceil(economies[player]!.manpower * (defending ? 0.75 : 0.48)),
-      ),
+  const planOf = (empireId: string): ArmyPlan =>
+    plans[empireId] ??
+    suggestedPlan(
+      economies[empireId]!,
+      distanceTo(empireId, expectedPlace),
+      'BALANCED',
+      { homeSoil: empireId === leads.B, king: true },
     );
-    return {
-      ...plan,
-      soldiers,
-      cannons: Math.min(plan.cannons, Math.ceil(soldiers * 0.45)),
-    };
-  };
+
   const setPlan = (empireId: string, patch: Partial<ArmyPlan>): void =>
     setPlans({ ...plans, [empireId]: { ...planOf(empireId), ...patch } });
 
@@ -206,7 +155,6 @@ export function WarRoom({
         const economy = economies[empireId];
         if (!empire || !economy) return [];
         const plan = planOf(empireId);
-        if (empireId === ally && !plan.soldiers) return [];
         const mobilization = toMobilization(
           plan,
           distanceTo(empireId, battlefield),
@@ -285,7 +233,7 @@ export function WarRoom({
 
   const start = (mode: 'DIRECT' | 'INSTANT'): void => {
     if (!ready) return;
-    onStart({ mode, launch: launchFor(player ? expectedPlace : null) });
+    onStart({ mode, launch: launchFor(null) });
   };
 
   const march = (): void => {
@@ -357,7 +305,7 @@ export function WarRoom({
               ))}
           </select>
         </label>
-        {lead && !player ? (
+        {lead ? (
           allyChoices.length > 0 ? (
             <fieldset className="war-allies">
               <legend>Allies who join the coalition</legend>
@@ -431,40 +379,26 @@ export function WarRoom({
                     Economy not set: placeholder values.
                   </p>
                 ) : null}
-                {player && player !== entry.empireId ? (
-                  <p className="muted-copy">
-                    Ordinateur · {plan.soldiers} k soldats mobilisés
-                  </p>
-                ) : (
-                  <>
-                    <ArmyPlanner
-                      calculatedOnly={!!player}
-                      economy={economy}
-                      distanceKm={entry.mobilization.distanceKm}
-                      homeSoil={entry.empireId === leads.B}
-                      plan={plan}
-                      assessment={a}
-                      onChange={(next) =>
-                        setPlan(
-                          entry.empireId,
-                          player ? { ...next, overrides: {} } : next,
-                        )
-                      }
-                    />
-                    <label className="war-allies war-king">
-                      <input
-                        type="checkbox"
-                        checked={plan.king}
-                        onChange={(event) =>
-                          setPlan(entry.empireId, {
-                            king: event.currentTarget.checked,
-                          })
-                        }
-                      />
-                      The king rides to war with a royal guard (+morale)
-                    </label>
-                  </>
-                )}{' '}
+                <ArmyPlanner
+                  economy={economy}
+                  distanceKm={entry.mobilization.distanceKm}
+                  homeSoil={entry.empireId === leads.B}
+                  plan={plan}
+                  assessment={a}
+                  onChange={(next) => setPlan(entry.empireId, next)}
+                />
+                <label className="war-allies war-king">
+                  <input
+                    type="checkbox"
+                    checked={plan.king}
+                    onChange={(event) =>
+                      setPlan(entry.empireId, {
+                        king: event.currentTarget.checked,
+                      })
+                    }
+                  />
+                  The king rides to war with a royal guard (+morale)
+                </label>
               </article>
             );
           })}
@@ -542,7 +476,6 @@ export function WarRoom({
         <label className="war-allies war-king">
           <input
             type="checkbox"
-            disabled={!!player && player !== leads.A}
             checked={naval}
             onChange={(event) => setNaval(event.currentTarget.checked)}
           />

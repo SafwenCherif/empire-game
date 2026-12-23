@@ -323,7 +323,8 @@ export function siegeOutlook(
 /** Every siege whose week is over. Called by the clock. */
 export function advanceSieges(state: GameState): void {
   for (const siege of Object.values(state.sieges)) {
-    if (state.day < siege.nextDay || siege.engine.outcome) continue;
+    if (state.day < siege.nextDay || siege.commanded) continue;
+    if (siege.engine.outcome) continue;
     const army = state.armies[siege.armyId];
     if (!army || armySoldiers(army) <= 0) {
       liftSiege(state, siege.castleId, 'The besieging army is no more.');
