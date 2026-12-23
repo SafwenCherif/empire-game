@@ -1,7 +1,30 @@
 import { checkState } from './audit.js';
-import { done, refuse, type GameState, type Outcome } from './state.js';
+import {
+  done,
+  livingRealms,
+  refuse,
+  type GameState,
+  type Outcome,
+} from './state.js';
+import { planMonth } from './treasury.js';
 
-export const writeSave = (state: GameState): string => JSON.stringify(state);
+/**
+ * The saved form of a campaign. Fractions beyond a thousandth mean nothing
+ * here, and the monthly books of other empires can be worked out again.
+ */
+export function writeSave(state: GameState): string {
+  const realms = Object.fromEntries(
+    Object.entries(state.realms).map(([id, realm]) => [
+      id,
+      id === state.playerId ? realm : { ...realm, ledger: null },
+    ]),
+  );
+  return JSON.stringify({ ...state, realms }, (_key, value: unknown) =>
+    typeof value === 'number' && !Number.isInteger(value)
+      ? Math.round(value * 1000) / 1000
+      : value,
+  );
+}
 
 /**
  * Reads a saved campaign. A file that is damaged, or whose numbers do not add
@@ -28,9 +51,13 @@ export function readSave(text: string): Outcome<GameState> {
   }
   try {
     const problems = checkState(state);
-    return problems.length > 0
-      ? refuse(`This saved game is damaged: ${problems[0]}`)
-      : done(state);
+    if (problems.length > 0) {
+      return refuse(`This saved game is damaged: ${problems[0]}`);
+    }
+    for (const realm of livingRealms(state)) {
+      realm.ledger ??= planMonth(state, realm).ledger;
+    }
+    return done(state);
   } catch {
     return refuse('This saved game is damaged: parts of it are missing.');
   }

@@ -182,7 +182,7 @@ export function giftEffect(
     1500,
     state.realms[toId]?.ledger?.income.total ?? 4000,
   );
-  return Math.round(clamp(16 * Math.sqrt(gold / (income * 2)), 0, 18));
+  return Math.round(clamp(10 * Math.sqrt(gold / (income * 2)), 0, 13));
 }
 
 export function sendGift(

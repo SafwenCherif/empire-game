@@ -41,3 +41,9 @@ Local demo worlds start blank on every page load: the web app calls `POST /world
 ## Instant options
 
 Every simulation has an instant alternative: **Capture instantly** for a castle, **Create and conquer land** for drawn land, **Resolve instantly** in the war room (the AI commands both armies and you see the result), and the plain "Prepare conquest" for a territory.
+
+## In a campaign
+
+Castles belong to an empire of their own and are part of the saved world. A siege
+takes its garrison, food, wall and relief from that world (`SiegeSetup.garrison`)
+and writes the result back every week, see [campaign.md](campaign.md).

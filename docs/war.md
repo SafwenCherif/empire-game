@@ -1,4 +1,8 @@
-# Economy, armies and field battles (v1)
+# Armies and field battles
+
+> The battle engine, the 3D scenes and the films serve both the campaign and the
+> sandbox. The economy, mobilization and war room described here are those of the
+> sandbox; [campaign.md](campaign.md) describes how the campaign raises armies.
 
 The world is fictional and classical: the most advanced weapon is the cannon. War is shaped by what each empire can afford, who stands beside it, and how the battle is fought.
 
@@ -79,3 +83,12 @@ When you draw land that overlaps another empire's, choosing **Conquer overlappin
 - `castle.ts`: the castle, with a stretch of wall laid stone by stone so it can fall and be rebuilt.
 - `sky.ts`, `weather.ts`, `water.ts`, `terrain.ts`, `particles.ts`: day and night, rain and snow, the sea, land, smoke and fire.
 - `cinematic.tsx`: the frame around the films. If a computer has no 3D graphics, films are passed over and sieges still play on their numbers.
+
+## In a campaign
+
+- `ForceSpec.exact` fields exactly the soldiers of the army; the royal guard is
+  taken from its ranks. `gunScale` weakens single guns, because campaign armies
+  bring many more of them, and `cover` is the help of a city's walls.
+- Leaving a battle is `concedeBattle`: a defeat with the losses so far.
+- **King's view** (V): ride with the king. His guard forms up beside and behind
+  him, so that nobody stands between him and the battle.

@@ -570,7 +570,11 @@ function Threat({ decision }: { decision: Of<'THREAT'> }) {
                   ? `Even on a forced march the reserve needs ${days} days.`
                   : null
           }
-          note={`A forced march of ${days} days. They arrive tired, but in time.`}
+          note={
+            route && route.km > 0
+              ? `A forced march of ${plural(days, 'day')}. They arrive tired, but in time.`
+              : 'They camp outside the walls at once and bar the way.'
+          }
           onClick={() => {
             const result = act((state) => {
               const raised = raiseArmy(state, me.id, {

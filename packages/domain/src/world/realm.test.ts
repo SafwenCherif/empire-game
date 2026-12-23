@@ -283,9 +283,11 @@ describe('the world', () => {
     const loaded = readSave(text);
     expect(loaded.ok).toBe(true);
     if (!loaded.ok) return;
-    days(state, 60);
+    expect(writeSave(loaded.value)).toBe(text);
+    // The loaded world lives on like the one that was saved.
     days(loaded.value, 60);
-    expect(writeSave(loaded.value)).toBe(writeSave(state));
+    expect(checkState(loaded.value)).toEqual([]);
+    expect(loaded.value.monthsDone).toBe(3);
 
     const broken = JSON.parse(text);
     broken.realms[broken.playerId].reserve.soldiers = -50;
