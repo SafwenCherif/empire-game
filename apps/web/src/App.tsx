@@ -1,3 +1,4 @@
+import { CampaignAudio } from './game/campaign-audio.js';
 import { lazy, Suspense, useState } from 'react';
 import { GameApp } from './game/game-app.js';
 import { StartScreen } from './game/start-screen.js';
@@ -19,9 +20,10 @@ export default function App() {
       </Suspense>
     );
   }
-  return game ? (
-    <GameApp />
-  ) : (
-    <StartScreen onSandbox={() => setSandbox(true)} />
+  return (
+    <>
+      <CampaignAudio />
+      {game ? <GameApp /> : <StartScreen onSandbox={() => setSandbox(true)} />}
+    </>
   );
 }

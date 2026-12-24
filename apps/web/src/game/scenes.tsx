@@ -1,3 +1,4 @@
+import { cue } from './audio.js';
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   armyCannons,
@@ -57,6 +58,9 @@ function BattleStage({ battleId }: { battleId: string }) {
   const { films } = useStore();
   const battle = game.battles[battleId];
   const [landing, setLanding] = useState(!!battle?.naval && films);
+  useEffect(() => {
+    if (landing) cue('sea');
+  }, [landing]);
   // Drawn up once: the armies on the field do not change while they fight.
   const [launch] = useState<BattleLaunch | null>(() => {
     const setup = battle ? battleSetup(game, battle) : null;
@@ -86,6 +90,7 @@ function BattleStage({ battleId }: { battleId: string }) {
   return (
     <BattleScene
       campaign
+      onSound={cue}
       launch={launch}
       initialCommand={battle.attackerId === game.playerId ? 'A' : 'B'}
       recordLabel="See the consequences"
@@ -227,6 +232,8 @@ function SiegeStage({ castleId }: { castleId: string }) {
       const world = getStore().game!;
       const report = playSiegeWeek(world, castleId, attacker, defender);
       if (!report) return null;
+      if (attacker === 'BOMBARD') cue('cannon');
+      else if (attacker === 'STORM' || report.fieldBattle) cue('steel');
       const current = world.sieges[castleId]!;
       // A week passes for the whole world, not only here.
       if (!current.engine.outcome && !report.fieldBattle) passDays(7);

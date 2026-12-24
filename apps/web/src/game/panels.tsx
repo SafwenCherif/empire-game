@@ -1,3 +1,4 @@
+import { cue } from './audio.js';
 import { useMemo, useState } from 'react';
 import {
   activeWarsOf,
@@ -940,7 +941,10 @@ function Buy({ kind, label, step }: (typeof GOODS)[number]) {
             (state) => buy(state, state.playerId, kind, chosen),
             `${count(chosen)} ${label.toLowerCase()} bought.`,
           );
-          if (result.ok) setAmount(0);
+          if (result.ok) {
+            cue('coin');
+            setAmount(0);
+          }
         }}
       >
         Buy

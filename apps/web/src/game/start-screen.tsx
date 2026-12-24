@@ -1,3 +1,4 @@
+import { SoundSettings } from './campaign-audio.js';
 import { useDeferredValue, useMemo, useRef, useState } from 'react';
 import {
   DIFFICULTIES,
@@ -183,6 +184,7 @@ export function StartScreen({ onSandbox }: { onSandbox: () => void }) {
             it.
           </p>
         </header>
+        <SoundSettings />
 
         {saved ? (
           <button

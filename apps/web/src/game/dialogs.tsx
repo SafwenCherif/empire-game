@@ -1,3 +1,5 @@
+import { SoundSettings } from './campaign-audio.js';
+import { cue } from './audio.js';
 import { Indicators } from './top-bar.js';
 import { Search } from './navigation.js';
 import { useState } from 'react';
@@ -281,6 +283,7 @@ function AttackPlanner({
       return sent;
     });
     if (!result.ok) return;
+    cue('horse');
     ui.speed('PAUSED');
     if (
       game.decisions.length ||
@@ -558,13 +561,17 @@ function Menu({ onClose }: { onClose: () => void }) {
   const { films, saveError } = useStore();
   return (
     <Modal title="Menu" onClose={onClose}>
+      <SoundSettings />
       <p className="g-dim">
         {saveError ??
           'Your campaign is saved in this browser at the end of every month.'}
       </p>
       <Order
         onClick={() => {
-          if (saveNow()) ui.toast('good', 'Campaign saved.');
+          if (saveNow()) {
+            cue('seal');
+            ui.toast('good', 'Campaign saved.');
+          }
         }}
       >
         Save now

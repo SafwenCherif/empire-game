@@ -31,6 +31,7 @@ import './battle.css';
 type Command = 'A' | 'B' | 'BOTH' | 'NONE';
 
 interface BattleSceneProps {
+  onSound?: (name: 'horse' | 'steel' | 'cannon') => void;
   /**
    * Fought as part of a campaign: you command your own side, nothing can be
    * decreed, and giving the battle up means losing it.
@@ -112,6 +113,7 @@ const average = (
 
 export default function BattleScene({
   campaign = false,
+  onSound,
   launch,
   initialCommand = 'A',
   recordLabel = 'Record the battle',
@@ -187,11 +189,24 @@ export default function BattleScene({
         (dt) => {
           if (pausedRef.current) return 0;
           if (state.result && state.time > state.result.time + 9) return 0;
+          const firstFx = state.nextFx;
           const passed = dt * speedRef.current;
           left += passed;
           for (let guard = 0; left >= STEP && guard < 12; guard += 1) {
             stepBattle(state, STEP);
             left -= STEP;
+          }
+          if (onSound && state.nextFx !== firstFx) {
+            for (const fx of state.fx) {
+              if (fx.id < firstFx || fx.kind === 'arrow') continue;
+              onSound(
+                fx.kind === 'charge'
+                  ? 'horse'
+                  : fx.kind === 'clash'
+                    ? 'steel'
+                    : 'cannon',
+              );
+            }
           }
           left = Math.min(left, STEP);
           return passed;
@@ -212,7 +227,7 @@ export default function BattleScene({
       viewRef.current = null;
       view.dispose();
     };
-  }, [state, initialCommand]);
+  }, [state, initialCommand, onSound]);
 
   const view = viewRef.current;
   if (view) {

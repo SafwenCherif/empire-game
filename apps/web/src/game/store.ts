@@ -77,6 +77,7 @@ interface Store extends View {
   trail: View[];
   /** The one world. It is changed in place; `version` tells the views. */
   game: GameState | null;
+  founded: boolean;
   version: number;
   speed: Speed;
 
@@ -102,6 +103,7 @@ const readFlag = (key: string): string | null => {
 };
 
 let store: Store = {
+  founded: false,
   game: null,
   version: 0,
   speed: 'PAUSED',
@@ -252,11 +254,12 @@ export function change(edit: (game: GameState) => void): void {
 
 // ------------------------------------------------------ starting and saving
 
-function open(game: GameState): void {
+function open(game: GameState, founded = false): void {
   landChanged(game);
   const home = game.realms[game.playerId]?.capitalId;
   set({
     game,
+    founded,
     version: store.version + 1,
     speed: 'PAUSED',
     detail: 'AUTO',
@@ -273,7 +276,7 @@ function open(game: GameState): void {
 
 export function startCampaign(options: Omit<NewGame, 'seed'>): void {
   const seed = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  open(createCampaign(DISTRICTS, { ...options, seed }));
+  open(createCampaign(DISTRICTS, { ...options, seed }), true);
   saveNow();
 }
 

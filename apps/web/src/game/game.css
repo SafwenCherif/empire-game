@@ -1331,6 +1331,28 @@
   scrollbar-width: thin;
 }
 
+.g-audio {
+  color: var(--gold);
+  font-size: 14px;
+  padding: 8px 0;
+  border-block: 1px solid var(--edge);
+}
+.g-audio summary {
+  cursor: pointer;
+}
+.g-audio label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+.g-audio input {
+  accent-color: var(--gold);
+}
+.g-audio input[type='range'] {
+  flex: 1;
+  min-width: 0;
+}
 .g-start-panel h1 {
   font-size: 44px;
   letter-spacing: -0.02em;
